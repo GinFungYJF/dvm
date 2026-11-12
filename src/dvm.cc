@@ -583,6 +583,62 @@ NDObject *CompareScalarInt64(Kernel *kernel, T scalar, NDObject *input) {
   return nullptr;
 }
 
+class DivScalarRefOp : public BinaryScalarOp {
+ public:
+  DivScalarRefOp(int op_type, NDObject *input, ScalarRef *scalar)
+      : BinaryScalarOp(op_type, input, 0), scalar_ref_(scalar) {
+    ASSERT(input->type_id_ == kFloat32);
+    ASSERT(op_type == kDivs || op_type == ksDiv);
+  }
+
+  uint64_t Emit(VectorKernel &) override {
+    const auto scalar_type = scalar_ref_->type;
+    if (scalar_type == kFloat16) {
+      scalar_ = EncodeScalar(static_cast<float>(Float16(scalar_ref_->f16)));
+    } else if (scalar_type == kBFloat16) {
+      scalar_ = EncodeScalar(static_cast<float>(BFloat16(scalar_ref_->f16)));
+    } else {
+      scalar_ = EncodeScalarRef(scalar_ref_, kFloat32);
+    }
+    vBinaryS op;
+    op.xn = lhs_->xbuf_;
+    op.xd = xbuf_;
+    op.count = nd_.stride_back();
+    op.scalar = scalar_;
+    auto id = op_type_ == kDivs ? V_DIVS : V_SDIV;
+    if (op_type_ == kDivs && (scalar_type == kFloat32 || scalar_type == kFloat16 || scalar_type == kBFloat16)) {
+      // Match ACLNN Divs: float divisors use a host FP32 reciprocal and Muls.
+      op.scalar = EncodeScalar(1.0f / Union32{scalar_}.f);
+      id = V_MULS;
+    }
+    return vBinaryS::Encode(insn_, id, op);
+  }
+  NDObject *Clone(CloneHelper &h) override {
+    return new DivScalarRefOp(op_type_, h.GetClone(lhs_), h.GetClone(scalar_ref_));
+  }
+  bool IsScalarRef() const override { return true; }
+
+ private:
+  ScalarRef *scalar_ref_;
+};
+
+template <typename T, bool rhs_val>
+NDObject *DivScalar(Kernel *kernel, T val, NDObject *input) {
+  if constexpr (rhs_val && !std::is_integral<T>::value && !std::is_same<T, ScalarRef *>::value) {
+    return kernel->Binary<BinaryType::kMul>(input, 1.0f / static_cast<float>(val));
+  } else {
+    const auto scalar_op = rhs_val ? binary_map[kDiv] : lhs_val_binary_map[kDiv];
+    NDObject *obj;
+    if constexpr (std::is_same<T, ScalarRef *>::value) {
+      obj = new DivScalarRefOp(scalar_op, input, val);
+    } else {
+      obj = new BinaryScalarOp(scalar_op, input, EncodeScalar(static_cast<float>(val)));
+    }
+    kernel->GetImpl()->Append(obj);
+    return obj;
+  }
+}
+
 template <BinaryType op_type, typename T, bool rhs_val>
 NDObject *GetBinaryS(Kernel *kernel, T val, NDObject *input) {
   auto vkernel = kernel->GetImpl();
@@ -612,6 +668,16 @@ NDObject *GetBinaryS(Kernel *kernel, T val, NDObject *input) {
     vkernel->Append(obj);
     return obj;
   } else if constexpr (op_type == BinaryType::kDiv) {
+    const auto dtype = input->type_id_;
+    if (g_system.Arch() == kAiCore_C310) {
+      if (dtype == kFloat32) {
+        return DivScalar<T, rhs_val>(kernel, val, input);
+      }
+      if (dtype == kFloat16 || dtype == kBFloat16) {
+        auto result = DivScalar<T, rhs_val>(kernel, val, kernel->Cast(input, kFloat32));
+        return kernel->Cast(result, dtype);
+      }
+    }
     if (input->type_id_ == kBFloat16) {
       auto result = GetBinaryS<op_type, T, rhs_val>(kernel, val, kernel->Cast(input, kFloat32));
       return kernel->Cast(result, input->type_id_);
@@ -1331,6 +1397,11 @@ NDObject *Kernel::Binary(L lhs, R rhs) {
       case kFloat16: {
         if constexpr (op_type == BinaryType::kPow) {
           return BinaryPromotion<op_type, DataType::kFloat32>(this, lhs, rhs);
+        }
+        if constexpr (op_type == BinaryType::kDiv) {
+          if (g_system.Arch() == kAiCore_C310) {
+            return BinaryPromotion<op_type, DataType::kFloat32>(this, lhs, rhs);
+          }
         }
         break;
       }

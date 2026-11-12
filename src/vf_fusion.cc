@@ -47,7 +47,7 @@ namespace dvm::pass {
 
 constexpr int kSameShapeMode = 2;
 
-constexpr char kVfCodegenVersion[] = "c310-vf-v17";
+constexpr char kVfCodegenVersion[] = "c310-vf-v23";
 
 using NodeSet = std::unordered_set<NDObject *>;
 
@@ -89,13 +89,13 @@ size_t CountInputOccurrences(NDObject *obj, NDObject *input) {
 }
 
 const char *UnaryIntrinsic(int op);
-const char *BinaryIntrinsic(int op);
+const char *BinaryIntrinsic(int op, DataType type);
 const char *BinaryScalarIntrinsic(int op);
 const char *CompareScalarIntrinsic(int op);
 
 bool IsSupportedUnary(const UnaryOp *op) { return *UnaryIntrinsic(op->GetOpType()) != '\0'; }
 
-bool IsSupportedBinary(const BinaryOp *op) { return *BinaryIntrinsic(op->GetOpType()) != '\0'; }
+bool IsSupportedBinary(const BinaryOp *op) { return *BinaryIntrinsic(op->GetOpType(), op->type_id_) != '\0'; }
 
 bool IsSupportedBinaryScalar(const BinaryScalarOp *op) {
   return !op->IsScalarRef() && *BinaryScalarIntrinsic(op->GetOpType()) != '\0';
@@ -532,7 +532,9 @@ constexpr std::array<VfIntrinsic, 6> kCompareScalarIntrinsics = {{
 
 const char *UnaryIntrinsic(int op) { return FindIntrinsic(kUnaryIntrinsics, op); }
 
-const char *BinaryIntrinsic(int op) { return FindIntrinsic(kBinaryIntrinsics, op); }
+const char *BinaryIntrinsic(int op, DataType type) {
+  return op == kDiv && type == kFloat32 ? "HpDiv" : FindIntrinsic(kBinaryIntrinsics, op);
+}
 
 const char *CompareIntrinsic(int op) { return FindIntrinsic(kCompareIntrinsics, op); }
 
@@ -541,6 +543,14 @@ const char *BinaryScalarIntrinsic(int op) { return FindIntrinsic(kBinaryScalarIn
 const char *CompareScalarIntrinsic(int op) { return FindIntrinsic(kCompareScalarIntrinsics, op); }
 
 bool IsScalarDivision(int op) { return op == kDivs || op == ksDiv; }
+
+bool HasFp32Division(const VfPartition &partition) {
+  return std::any_of(partition.nodes.begin(), partition.nodes.end(), [](NDObject *node) {
+    return node->type_id_ == kFloat32 &&
+           ((node->GetObjectType() == kBinary && static_cast<BinaryOp *>(node)->GetOpType() == kDiv) ||
+            (node->GetObjectType() == kBinaryS && IsScalarDivision(static_cast<BinaryScalarOp *>(node)->GetOpType())));
+  });
+}
 
 std::string FloatLiteral(float value) {
   if (std::isinf(value)) {
@@ -912,7 +922,8 @@ void VfCceInstructionEmitter::EmitUnary(const VfInstruction &instruction) const 
 }
 
 void VfCceInstructionEmitter::EmitBinary(const VfInstruction &instruction) const {
-  source_ << "      " << BinaryIntrinsic(static_cast<BinaryOp *>(instruction.node)->GetOpType()) << '('
+  const auto *binary = static_cast<BinaryOp *>(instruction.node);
+  source_ << "      " << BinaryIntrinsic(binary->GetOpType(), binary->type_id_) << '('
           << Value(instruction.node) << ", " << Value(instruction.inputs[0]) << ", " << Value(instruction.inputs[1])
           << ", " << program_.mask_name << ", MODE_ZEROING);\n";
 }
@@ -920,19 +931,21 @@ void VfCceInstructionEmitter::EmitBinary(const VfInstruction &instruction) const
 void VfCceInstructionEmitter::EmitBinaryScalar(size_t index, const VfInstruction &instruction) const {
   const auto *binary = static_cast<BinaryScalarOp *>(instruction.node);
   const int op_type = binary->GetOpType();
+  auto lhs = Value(instruction.inputs[0]);
+  std::string rhs;
+  const char *intrinsic;
   if (IsScalarDivision(op_type)) {
-    source_ << "      vdiv(" << Value(instruction.node) << ", ";
+    intrinsic = BinaryIntrinsic(kDiv, binary->type_id_);
+    rhs = "vscalar" + std::to_string(index);
     if (op_type == ksDiv) {
-      source_ << "vscalar" << index << ", " << Value(instruction.inputs[0]);
-    } else {
-      source_ << Value(instruction.inputs[0]) << ", vscalar" << index;
+      std::swap(lhs, rhs);
     }
-    source_ << ", " << program_.mask_name << ", MODE_ZEROING);\n";
-    return;
+  } else {
+    intrinsic = BinaryScalarIntrinsic(op_type);
+    rhs = ScalarLiteral(binary->GetScalar(), binary->type_id_);
   }
-  const std::string scalar = ScalarLiteral(binary->GetScalar(), instruction.node->type_id_);
-  source_ << "      " << BinaryScalarIntrinsic(op_type) << '(' << Value(instruction.node) << ", "
-          << Value(instruction.inputs[0]) << ", " << scalar << ", " << program_.mask_name << ", MODE_ZEROING);\n";
+  source_ << "      " << intrinsic << '(' << Value(instruction.node) << ", " << lhs << ", " << rhs << ", "
+          << program_.mask_name << ", MODE_ZEROING);\n";
 }
 
 void VfCceInstructionEmitter::EmitCast(size_t index, const VfInstruction &instruction) const {
@@ -1000,14 +1013,6 @@ VfCceSourceEmitter::VfCceSourceEmitter(const VfProgram &program, std::string reg
   BuildProgramState();
 }
 
-std::string VfCceSourceEmitter::Emit(bool include_preamble) {
-  if (include_preamble) {
-    EmitPreamble();
-  }
-  EmitEntryPoint();
-  return source_.str();
-}
-
 void VfCceSourceEmitter::BuildProgramState() {
   for (size_t i = 0; i < program_.partition.inputs.size(); ++i) {
     values_.emplace(program_.partition.inputs[i], "vin" + std::to_string(i));
@@ -1021,14 +1026,43 @@ void VfCceSourceEmitter::BuildProgramState() {
   }
 }
 
-void VfCceSourceEmitter::EmitPreamble() {
-  source_ << "#define __aicore_inline__ static[aicore] __attribute__((always_inline))\n";
-  source_ << "#include <stdint.h>\n#include <type_traits>\n\n";
+static constexpr char kHpDivSource[] = R"(
+#include "reg_compute/kernel_reg_compute_vec_binary_intf.h"
+static constexpr AscendC::Reg::DivSpecificMode kHpDivMode = {
+    AscendC::Reg::MaskMergeMode::ZEROING, true, AscendC::DivAlgo::PRECISION_0ULP_FTZ_TRUE};
+template <typename MergeMode>
+__aicore_inline__ void HpDiv(vector_f32 &dst, vector_f32 &src0, vector_f32 &src1, vector_bool &mask, MergeMode) {
+  AscendC::Reg::RegTensor<float> dstReg;
+  AscendC::Reg::RegTensor<float> src0Reg;
+  AscendC::Reg::RegTensor<float> src1Reg;
+  src0Reg.reg[0] = src0;
+  src1Reg.reg[0] = src1;
+  AscendC::Reg::Div<float, &kHpDivMode, AscendC::Reg::RegTensor<float>>(dstReg, src0Reg, src1Reg, mask);
+  dst = dstReg.reg[0];
+}
+)";
+
+std::string BuildVfPreamble(const std::string &registration_namespace, bool use_hpdiv) {
+  std::ostringstream source;
+  source << "#define __aicore_inline__ static[aicore] __attribute__((always_inline))\n";
+  source << "#include <stdint.h>\n#include <type_traits>\n\n";
   // CCEC's standalone JIT preamble does not provide vm_aiv.h's helper.
-  source_ << "#ifndef BlockNum\n#define BlockNum(x) (CCE_VL / sizeof(x))\n#endif\n\n";
-  source_ << "template <ROUND R> __aicore_inline__ auto VfRound() { return std::integral_constant<ROUND, R>(); }\n\n";
-  source_ << "extern \"C\" __global__ [aicore] void dvm_custom_" << registration_namespace_
-          << "(uint64_t) { pipe_barrier(PIPE_ALL); }\n\n";
+  source << "#ifndef BlockNum\n#define BlockNum(x) (CCE_VL / sizeof(x))\n#endif\n\n";
+  source << "template <ROUND R> __aicore_inline__ auto VfRound() { return std::integral_constant<ROUND, R>(); }\n\n";
+  source << "extern \"C\" __global__ [aicore] void dvm_custom_" << registration_namespace
+         << "(uint64_t) { pipe_barrier(PIPE_ALL); }\n\n";
+  if (use_hpdiv) {
+    source << kHpDivSource;
+  }
+  return source.str();
+}
+
+std::string VfCceSourceEmitter::Emit(bool include_preamble) {
+  if (include_preamble) {
+    source_ << BuildVfPreamble(registration_namespace_, HasFp32Division(program_.partition));
+  }
+  EmitEntryPoint();
+  return source_.str();
 }
 
 void VfCceSourceEmitter::EmitEntryPoint() {
@@ -1147,13 +1181,12 @@ void VfCceSourceEmitter::EmitStores() {
   }
 }
 
-std::string BuildVfBundleCceSource(const std::vector<VfCompileUnit> &units, const std::string &bundle_namespace) {
-  std::string source;
-  bool emit_preamble = true;
+std::string BuildVfBundleCceSource(const std::vector<VfCompileUnit> &units, const std::string &bundle_namespace,
+                                   bool use_hpdiv) {
+  std::string source = BuildVfPreamble(bundle_namespace, use_hpdiv);
   for (const auto &unit : units) {
     const VfProgram program(*unit.partition, unit.nspace);
-    source += VfCceSourceEmitter(program, bundle_namespace).Emit(emit_preamble);
-    emit_preamble = false;
+    source += VfCceSourceEmitter(program, bundle_namespace).Emit(false);
   }
   return source;
 }
@@ -1168,39 +1201,48 @@ VfFusionCompiler::FunctionMap ResolveFunctions(const std::vector<VfCompileUnit> 
   return functions;
 }
 
-void CompileVfSource(const std::string &source_path, const std::string &binary_path) {
-  RunCommand(
-    {
-      "ccec",
-      "-c",
-      "-O2",
-      "--std=c++17",
-      "-Wno-int-to-pointer-cast",
-      "--cce-aicore-only",
-      "--cce-auto-sync=off",
-      "--cce-simd-vf-fusion=true",
-      "-mllvm",
-      "-cce-aicore-stack-size=0x8000",
-      "-mllvm",
-      "-cce-aicore-function-stack-size=0x8000",
-      "-mllvm",
-      "-cce-aicore-addr-transform",
-      "-mllvm",
-      "-cce-aicore-or-combine=false",
-      "-mllvm",
-      "-instcombine-code-sinking=false",
-      "-mllvm",
-      "-cce-aicore-jump-expand=true",
-      "-mllvm",
-      "-cce-aicore-mask-opt=false",
-      "-mllvm",
-      "-cce-aicore-dcci-insert-for-scalar=false",
-      "--cce-aicore-arch=dav-c310-vec",
-      source_path,
-      "-o",
-      binary_path,
-    },
-    "device VF JIT compile failed");
+void CompileVfSource(const std::string &source_path, const std::string &binary_path, bool use_ascendc) {
+  std::vector<std::string> command = {
+    "ccec",
+    "-c",
+    "-O2",
+    "--std=c++17",
+    "-Wno-int-to-pointer-cast",
+    "--cce-aicore-only",
+    "--cce-auto-sync=off",
+    "--cce-simd-vf-fusion=true",
+    "-mllvm",
+    "-cce-aicore-stack-size=0x8000",
+    "-mllvm",
+    "-cce-aicore-function-stack-size=0x8000",
+    "-mllvm",
+    "-cce-aicore-addr-transform",
+    "-mllvm",
+    "-cce-aicore-or-combine=false",
+    "-mllvm",
+    "-instcombine-code-sinking=false",
+    "-mllvm",
+    "-cce-aicore-jump-expand=true",
+    "-mllvm",
+    "-cce-aicore-mask-opt=false",
+    "-mllvm",
+    "-cce-aicore-dcci-insert-for-scalar=false",
+    "--cce-aicore-arch=dav-c310-vec",
+    source_path,
+    "-o",
+    binary_path,
+  };
+  if (use_ascendc) {
+    const char *ascend_home = std::getenv("ASCEND_HOME_PATH");
+    if (ascend_home == nullptr) {
+      DvmException("ASCEND_HOME_PATH must be set for high-precision C310 division");
+    }
+    const std::string home(ascend_home);
+    const auto source_arg = std::find(command.begin(), command.end(), source_path);
+    command.insert(source_arg, {"-I" + home + "/asc", "-I" + home + "/asc/include",
+                                "-I" + home + "/asc/include/basic_api", "-I" + home + "/asc/impl/basic_api"});
+  }
+  RunCommand(command, "device VF JIT compile failed");
 }
 
 VfFusionCompiler::FunctionMap VfFusionCompiler::CompileAndRegister(const std::vector<VfPartition> &partitions) {
@@ -1230,12 +1272,13 @@ VfFusionCompiler::FunctionMap VfFusionCompiler::CompileAndRegister(const std::ve
   const auto prefix = cache_root / registration_namespace;
   const auto cce_path = prefix.string() + ".cce";
   const auto bin_path = prefix.string() + ".o";
-  const auto source = is_bundle ? BuildVfBundleCceSource(units, registration_namespace)
+  const bool use_hpdiv = std::any_of(partitions.begin(), partitions.end(), HasFp32Division);
+  const auto source = is_bundle ? BuildVfBundleCceSource(units, registration_namespace, use_hpdiv)
                                 : BuildVfCceSource(*units.front().partition, units.front().nspace);
   if (!WriteFile(cce_path, source)) {
     DvmException("cannot write VF JIT source files");
   }
-  CompileVfSource(cce_path, bin_path);
+  CompileVfSource(cce_path, bin_path, use_hpdiv);
   g_system.RegCustom(registration_namespace, bin_path);
   cache.insert(cache_key);
   return ResolveFunctions(units, registration_namespace);
