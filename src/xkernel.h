@@ -367,6 +367,7 @@ class _SplitKernel : public VKernel {
   NDObject *Exchange(NDObject *input, int to_aid);
   bool SpecFuse(EagerArea *area);
   void BuildKernel(EagerVector *kernel, const EagerArea *area, WsAllocator *ws_alloc);
+  uint64_t CodeGenVector(EagerVector *kernel, size_t reloc_size);
   void RelocBinds();
 
   std::vector<std::pair<EagerArea *, EagerArea *>> areas_;
