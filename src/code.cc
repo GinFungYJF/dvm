@@ -1081,6 +1081,7 @@ std::unordered_map<uint64_t, std::tuple<DumpFunc *, std::string, std::string>> o
   {V_FMA, {&DumpFma, "Fma", "fp32"}},
 #ifdef DVM_ARCH_GPU
   {V_GPU_POINTWISE, {&DumpPointwise, "Pointwise", "fp32"}},
+  {V_GPU_TANH, {&DumpUnary, "Tanh", "fp32"}},
 #endif
 };
 

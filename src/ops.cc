@@ -42,7 +42,8 @@ static const InsnIdTable unary_id_list[kUnaryTypeEnd] = {
   {"Round", {V_NONE, V_NONE, V_NONE, V_ROUND, V_NONE, V_NONE}},
   {"Floor", {V_NONE, V_NONE, V_NONE, V_FLOOR, V_NONE, V_NONE}},
   {"Ceil", {V_NONE, V_NONE, V_NONE, V_CEIL, V_NONE, V_NONE}},
-  {"Trunc", {V_NONE, V_NONE, V_NONE, V_TRUNC, V_NONE, V_NONE}}};
+  {"Trunc", {V_NONE, V_NONE, V_NONE, V_TRUNC, V_NONE, V_NONE}},
+  {"Tanh", {V_NONE, V_NONE, V_NONE, V_GPU_TANH, V_NONE, V_NONE}}};
 
 static const InsnIdTable binary_id_list[] = {
   // must keep consistent order with BinaryType
@@ -2504,7 +2505,7 @@ void FmaOp::Dump(bool verbose, std::ostringstream &oss) {
 }
 
 uint64_t AxpyOp::Emit(VectorKernel &k) {
-  if (!IsScalarFactor()) return EmitFma(this, mode_, scalar_, negate_product_);
+  if (!IsScalarFactor() || g_system.Arch() == kAiCore_Gpu) return EmitFma(this, mode_, scalar_, negate_product_);
   vAxpy op;
   op.xd = xbuf_;
   op.xn = rhs_->xbuf_;
