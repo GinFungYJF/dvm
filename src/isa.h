@@ -234,8 +234,9 @@ enum vSimdInsnID {
   V_HPDIV,  // [c310]
   V_HPDIVS,  // [c310]
   V_SHPDIV,  // [c310]
-  V_FMA,  // [c310] FP32 fused multiply-add
+  V_FMA,  // [c310, gpu] FP32 fused multiply-add
   V_GPU_POINTWISE,   // [gpu]
+  V_GPU_TANH,        // [gpu]
   V_NONE,
 };
 

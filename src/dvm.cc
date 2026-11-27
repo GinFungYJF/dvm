@@ -1316,6 +1316,10 @@ NDObject *Kernel::MultiLoad(void *addr, IntArrayRef *shape, DataType type, const
 
 template <UnaryType op_type>
 NDObject *Kernel::Unary(NDObject *input) {
+  if constexpr (op_type == UnaryType::kTanh) {
+    EXCEPTION_IF(g_system.Arch() != kAiCore_Gpu || !input || input->type_id_ != kFloat32,
+                 "Tanh requires a GPU FP32 operand");
+  }
   switch (input->type_id_) {
     case kBool:
       if (g_system.Arch() != kAiCore_C310) {
@@ -1366,6 +1370,7 @@ DEF_UNARY(UnaryType::kRound);
 DEF_UNARY(UnaryType::kFloor);
 DEF_UNARY(UnaryType::kCeil);
 DEF_UNARY(UnaryType::kTrunc);
+DEF_UNARY(UnaryType::kTanh);
 
 template <BinaryType op_type, typename L, typename R>
 NDObject *Kernel::Binary(L lhs, R rhs) {

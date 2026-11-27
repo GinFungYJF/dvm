@@ -51,6 +51,7 @@ enum UnaryType {
   kFloor,
   kCeil,
   kTrunc,
+  kTanh,  // GPU FP32
   kUnaryTypeEnd,
 };
 
@@ -726,6 +727,8 @@ class DVM_API Kernel {
         return Unary<UnaryType::kCeil>(input);
       case UnaryType::kTrunc:
         return Unary<UnaryType::kTrunc>(input);
+      case UnaryType::kTanh:
+        return Unary<UnaryType::kTanh>(input);
       default:
         return nullptr;
     }
