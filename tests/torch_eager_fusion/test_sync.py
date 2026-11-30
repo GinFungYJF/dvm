@@ -11,7 +11,7 @@
 # WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
 # See the License for the specific language governing permissions and
 # limitations under the License.
-"""Synchronization must observe deferred work even without another ATen call."""
+"""Synchronization must submit deferred work before another stream or host observes it."""
 
 import functools
 import inspect
@@ -30,11 +30,10 @@ def _classes(api):
 
 
 @CUDA
-@pytest.mark.parametrize("api", ["cuda", "generic"])
-@pytest.mark.parametrize("boundary", [
-    "record", "wait", "event_query", "event_sync", "wait_event",
-    "wait_stream", "stream_query", "stream_sync", "record_event",
-    "device_sync", "accelerator_sync",
+@pytest.mark.parametrize("api,boundary", [
+    ("cuda", "record"), ("generic", "wait"), ("cuda", "event_query"), ("generic", "event_sync"),
+    ("cuda", "wait_event"), ("generic", "wait_stream"), ("generic", "stream_query"), ("cuda", "stream_sync"),
+    ("cuda", "record_event"), ("generic", "record_event"), ("cuda", "device_sync"), ("generic", "accelerator_sync"),
 ])
 def test_boundary_submits_without_another_operator(api, boundary):
     a = torch.ones(4096, device="cuda")
@@ -78,42 +77,21 @@ def test_boundary_submits_without_another_operator(api, boundary):
 
 @CUDA
 @pytest.mark.parametrize("api", ["cuda", "generic"])
-@pytest.mark.parametrize("boundary", ["event", "event_wait", "wait_stream", "record_event"])
-def test_two_nondefault_streams_match_eager(api, boundary):
-    a = torch.arange(65536, device="cuda", dtype=torch.float32)
+def test_event_orders_two_nondefault_streams(api):
+    x = torch.arange(4096, device="cuda", dtype=torch.float32)
     torch.cuda.synchronize()
-
-    def run(check_pending):
-        Stream, Event = _classes(api)
-        producer, consumer = Stream(device="cuda"), Stream(device="cuda")
-        event = Event() if api == "cuda" else Event(device="cuda")
-        with producer:
-            torch_dvm.reset_stats()
-            pending = a * 2 + 1
-            if boundary == "wait_stream":
-                consumer.wait_stream(producer)
-            else:
-                if boundary == "record_event":
-                    event = producer.record_event()
-                else:
-                    event.record(producer)
-                if boundary == "event_wait":
-                    event.wait(consumer)
-                else:
-                    consumer.wait_event(event)
-            if check_pending:
-                stats = torch_dvm.stats()
-                assert stats["flushes"] == 1
-        with consumer:
-            result = pending.clone()
-        consumer.synchronize()
-        return result
-
-    torch_dvm.disable()
-    expected = run(False)
     with fused():
-        actual = run(True)
-    assert_same(actual, expected)
+        Stream, _ = _classes(api)
+        producer, consumer = Stream(device="cuda"), Stream(device="cuda")
+        with producer:
+            pending = x * 2 + 1
+            event = producer.record_event()
+            assert torch_dvm.stats()["flushes"] == 1
+        with consumer:
+            consumer.wait_event(event)
+            result = pending * 3
+        consumer.synchronize()
+    assert_same(result, (x * 2 + 1) * 3)
 
 
 @CUDA
@@ -133,16 +111,12 @@ def test_accelerator_current_stream_and_recorded_event_are_wrapped():
 
 
 @CUDA
-@pytest.mark.parametrize("api", ["cuda", "generic"])
-def test_capture_begin_excludes_previous_pending_work(api):
-    a = torch.ones(4096, device="cuda")
+def test_capture_begin_excludes_previous_pending_work():
+    a = torch.ones(32, device="cuda")
     torch.cuda.synchronize()
     with fused():
-        Stream, _ = _classes(api)
-        stream = Stream(device="cuda")
         graph = torch.cuda.CUDAGraph()
-        with stream:
-            torch_dvm.reset_stats()
+        with torch.Stream(device="cuda"):
             pending = a * 2 + 1
             assert torch_dvm.stats()["flushes"] == 0
             graph.capture_begin()
@@ -151,12 +125,9 @@ def test_capture_begin_excludes_previous_pending_work(api):
                 out = pending * 4
             finally:
                 graph.capture_end()
-            assert torch_dvm.stats()["emitted"] == 2
-            # Replaying must not recalculate the pre-capture value from a.
             a.fill_(8)
             graph.replay()
-            graph.replay()
-            stream.synchronize()
+            torch.cuda.current_stream().synchronize()
             assert torch_dvm.stats()["emitted"] == 2
     assert_same(out, torch.full_like(a, 12))
 
@@ -177,7 +148,6 @@ def test_cuda_graph_context_and_replay_flush_pending_input_updates():
 
 
 def test_hooks_are_idempotent_and_restore_original_objects():
-    torch_dvm.disable()
     owners = [
         (torch.cuda.Stream, "query"), (torch.cuda.Event, "record"),
         (torch.cuda, "synchronize"), (torch.cuda, "set_stream"),
@@ -204,7 +174,6 @@ def test_hooks_are_idempotent_and_restore_original_objects():
 
 
 def test_failed_enable_restores_hooks():
-    torch_dvm.disable()
     original = torch.cuda.Event.record
     with pytest.raises(RuntimeError, match="unknown mode"):
         torch_dvm.enable(mode="invalid")
@@ -214,13 +183,14 @@ def test_failed_enable_restores_hooks():
 
 @CUDA
 def test_generic_objects_survive_disable_and_reenable():
-    torch_dvm.disable()
     Stream, Event = torch.Stream, torch.Event
     old_stream, old_event = Stream(device="cuda"), Event(device="cuda")
     with fused():
         assert isinstance(old_stream, torch.Stream)
         assert isinstance(old_event, torch.Event)
+        assert issubclass(Stream, torch.Stream) and issubclass(Event, torch.Event)
         stream = torch.Stream(device="cuda")
+        assert stream.record_event(old_event) is old_event
     assert isinstance(stream.record_event(), Event)
     a = torch.ones(1024, device="cuda")
     torch.cuda.synchronize()

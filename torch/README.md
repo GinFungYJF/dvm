@@ -10,17 +10,38 @@ computed lazily.
 
 ## Installation
 
-```bash
-pip install torch_dvm
-```
+Run `bash build.sh -t` from the repository root to build **cu132** by default. Each
+combination of PyTorch, CUDA, Python ABI and platform gets one multi-architecture
+wheel in `dist/` with the DVM CUDA backend. Both `torch.version.cuda` in the build
+environment and the major and minor version of `nvcc` must match the target.
+Use `PYTHON` and `CUDA_HOME` to select the environment.
 
-The wheel includes the DVM CUDA backend. To build it from source, use an environment
-with CUDA-enabled PyTorch and the CUDA toolkit, then run these commands from the repository root.
+| CUDA target | Native GPU code in the wheel | Build command |
+| --- | --- | --- |
+| cu132 (default) | Matches the installed PyTorch wheel. For PyTorch 2.15.0 on Linux x86_64, `sm_75`, `sm_80`, `sm_86`, `sm_90`, `sm_100`, `sm_120` | `bash build.sh -t` |
+| cu126 | V100 (`sm_70`), A100 (`sm_80`), H100/H200 (`sm_90`) | `bash build.sh -t -c cu126` |
+| cu130, cu134 | A100 (`sm_80`), H100/H200 (`sm_90`) | `bash build.sh -t -c cu130` or `bash build.sh -t -c cu134` |
+
+For example, on Linux x86_64 with CPython 3.11, `torch==2.15.0+cu132` and CUDA Toolkit 13.2, run
 
 ```bash
 bash build.sh -t
-python -m pip install dist/torch_dvm-*.whl
+python -m pip install dist/torch_dvm-2.11.0+pt2.15.0.cu132-cp311-cp311-linux_x86_64.whl
 ```
+
+The cu132 build reads `torch.cuda.get_arch_list()` from the selected Python environment, including
+any PTX targets PyTorch reports. You can cross-compile without a GPU. The official PyTorch 2.15.0
+cu132 release for Linux x86_64 includes only native code. The other CUDA targets above also include
+PTX for their first architecture. [PyTorch 2.15.0 wheel configuration](https://github.com/pytorch/pytorch/blob/v2.15.0/.ci/wheel/linux/build_env_setup.py#L67-L111)
+
+Install the wheel path printed by your build. The installed version includes the PyTorch and CUDA
+versions, for example `2.11.0+pt2.15.0.cu132`. The wheel pins the PyTorch distribution it was built with.
+These wheels can be distributed through GitHub Releases or an index that accepts local versions.
+Public PyPI requires public versions. [Python packaging version specification](https://packaging.python.org/en/latest/specifications/version-specifiers/#local-version-identifiers)
+
+Overriding the native targets with `CUDA_ARCH` or supplying custom nvcc flags adds a suffix to the
+local version. To reinstall the same full version in an environment with matching PyTorch, use
+`pip install --force-reinstall --no-deps <wheel-path>`.
 
 Importing `torch_dvm` loads PyTorch and the extension dependencies. Operator overrides
 are enabled through `TORCH_DVM_FUSION` or `enable()`. Native PyTorch dispatch is used

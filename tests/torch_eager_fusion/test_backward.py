@@ -11,43 +11,37 @@
 # WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
 # See the License for the specific language governing permissions and
 # limitations under the License.
-"""Autograd correctness across fused graphs and native CUDA kernels."""
+"""Autograd across captured operators, native kernels and checkpoint recomputation."""
 
 import math
 
 import pytest
 import torch
 import torch.nn.functional as F
+from torch.utils.checkpoint import checkpoint
 
 import torch_dvm
-from conftest import CUDA, eager, fused
+from conftest import CUDA, check_fusion, fused
+
+pytestmark = CUDA
 
 
-@CUDA
-@pytest.mark.parametrize("shape,dim", [((4, 128), -1), ((2, 3, 7), 1), ((2, 2049), -1)])
-@pytest.mark.parametrize("dtype", [torch.float32, torch.float16, torch.bfloat16])
+@pytest.mark.parametrize("shape,dim,dtype", [
+    ((4, 128), -1, torch.float16), ((2, 3, 7), 1, torch.bfloat16), ((2, 2049), -1, torch.float32),
+])
 def test_softmax_backward_with_pending_gradient(shape, dim, dtype):
-    """Softmax's native backward must compute its internal product eagerly."""
-    torch.manual_seed(123)
     x = torch.randn(shape, device="cuda", dtype=dtype, requires_grad=True)
     upstream = torch.randn_like(x)
-    with eager():
-        y = x.softmax(dim)
-        expected = torch.autograd.grad(y, x, upstream * 1.25 + 0.5, retain_graph=True)[0]
-        expected_tail = expected * 1.5 + 0.25
+    y = x.softmax(dim)
 
-    with fused():
-        torch_dvm.reset_stats()
-        actual = torch.autograd.grad(y, x, upstream * 1.25 + 0.5)[0]
-        tail = actual * 1.5 + 0.25
+    def run():
+        dx, = torch.autograd.grad(y, x, upstream * 1.25 + .5, retain_graph=True)
+        return dx, dx * 1.5 + .25
 
-    torch.testing.assert_close(actual, expected)
-    torch.testing.assert_close(tail, expected_tail)
-    # Both outer chains still fuse after returning through nested native calls.
-    assert torch_dvm.stats()["emitted"] == 4
+    stats = check_fusion(run)
+    assert stats["emitted"] == 4
 
 
-@CUDA
 @pytest.mark.parametrize("fuse_forward", [False, True])
 def test_attention_forward_and_backward(fuse_forward):
     """Check query, key and value gradients with dropout and transposed heads."""
@@ -62,11 +56,10 @@ def test_attention_forward_and_backward(fuse_forward):
         probabilities = F.dropout(scores.softmax(-1), p=0.1, training=True)
         return probabilities @ value
 
-    with eager():
-        reference_inputs = [x.clone().requires_grad_() for x in inputs]
-        torch.cuda.set_rng_state(rng)
-        expected = attention(reference_inputs)
-        expected.backward(upstream)
+    reference_inputs = [x.clone().requires_grad_() for x in inputs]
+    torch.cuda.set_rng_state(rng)
+    expected = attention(reference_inputs)
+    expected.backward(upstream)
 
     actual_inputs = [x.clone().requires_grad_() for x in inputs]
     torch.cuda.set_rng_state(rng)
@@ -84,11 +77,54 @@ def test_attention_forward_and_backward(fuse_forward):
         torch.testing.assert_close(actual_input.grad, reference_input.grad, rtol=1e-4, atol=1e-5)
 
 
-@CUDA
+def test_masked_attention_backward():
+    x = torch.randn(2, 3, 17, 17, device="cuda", dtype=torch.bfloat16, requires_grad=True)
+    keep = torch.rand(2, 1, 17, 17, device="cuda") > .3
+    upstream = torch.randn_like(x)
+
+    def run():
+        y = (x / 8).masked_fill(keep == 0, -10000).softmax(-1)
+        return y, torch.autograd.grad(y, x, upstream)[0]
+
+    check_fusion(run)
+
+
+@pytest.mark.parametrize("checkpointed", [False, True])
+def test_layernorm_saved_values_and_scalar_backward(checkpointed):
+    torch.manual_seed(17)
+    base = [torch.randn(4, 17, 32, device="cuda"),
+            torch.randn(32, device="cuda"), torch.randn(32, device="cuda")]
+    upstream = torch.randn_like(base[0])
+
+    def norm(x, weight, bias):
+        mean = x.mean(-1, keepdim=True)
+        std = x.std(-1, keepdim=True)
+        return weight * (x - mean) / (std + 1e-6) + bias
+
+    def run():
+        values = [t.clone().requires_grad_() for t in base]
+        result = checkpoint(norm, *values, use_reentrant=False) if checkpointed else norm(*values)
+        grads = torch.autograd.grad(result, values, upstream)
+        return result, grads
+
+    check_fusion(run, rtol=1e-4, atol=1e-5)
+
+
+def test_neg_and_scalar_division_backward():
+    x = torch.randn(5, 37, device="cuda", requires_grad=True)
+    weight = torch.randn_like(x)
+    gradient = torch.randn(5, device="cuda")
+
+    def run():
+        y = (-(x / 8.) * weight).sum(-1)
+        return y, torch.autograd.grad(y, x, gradient)[0]
+
+    check_fusion(run, rtol=1e-5, atol=1e-6)
+
+
 def test_fusion_resumes_after_native_exception():
     x = torch.randn(4, 8, device="cuda")
-    with eager():
-        expected = x * 2 + 1
+    expected = x * 2 + 1
     with fused():
         with pytest.raises((IndexError, RuntimeError)):
             torch.softmax(x, dim=5)

@@ -11,141 +11,114 @@
 # WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
 # See the License for the specific language governing permissions and
 # limitations under the License.
-"""In-place, aliasing and view cases.
+"""Deferred reads and writes through aliases, offsets and metadata-only detach."""
 
-Each of these silently produces wrong numbers without the matching mechanism:
-a deferred store overwriting a user write, a deferred load reading memory that
-was changed after the op was recorded, or a view read before its base exists.
-"""
-
+import pytest
 import torch
 
-from conftest import CUDA, assert_same, eager, fused, roundtrip
+import torch_dvm
+from conftest import CUDA, check_fusion, fused
+
+pytestmark = CUDA
 
 
-@CUDA
-def test_inplace_write_to_pending_output():
-    """`t = a*b; t.add_(c)` must keep the add_, not overwrite it."""
-    a = torch.randn(256, device="cuda")
-    b = torch.randn(256, device="cuda")
-    c = torch.randn(256, device="cuda")
-    roundtrip(lambda x, y, z: (x * y).add_(z), a, b, c)
+def test_inplace_chain_and_native_copy():
+    x, y = [torch.randn(32, device="cuda") for _ in range(2)]
 
-
-@CUDA
-def test_inplace_chain():
-    a = torch.randn(256, device="cuda")
-    b = torch.randn(256, device="cuda")
-
-    def run(x, y):
-        out = x.clone()
-        out.add_(y)
-        out.relu_()
-        return out
-
-    roundtrip(run, a, b)
-
-
-@CUDA
-def test_inplace_scalar_variants():
-    a = torch.randn(256, device="cuda")
-    roundtrip(lambda x: x.clone().add_(2.0), a)
-    roundtrip(lambda x: x.clone().sub_(0.5), a)
-    roundtrip(lambda x: x.clone().mul_(3.0), a)
-
-
-@CUDA
-def test_write_to_graph_input():
-    """`t = a*b; a.add_(1)` must evaluate a*b with the original a."""
-    a = torch.randn(128, device="cuda")
-    b = torch.randn(128, device="cuda")
-
-    def run(x, y):
+    def run():
         out = x * y
-        x.add_(1.0)
+        out.add_(y).relu_().mul_(3)
+        observed = out * 2
+        out.copy_(y)
+        return observed, out
+
+    check_fusion(run)
+
+
+def test_views_read_pending_base_with_correct_offset_and_stride():
+    x = torch.randn(128, device="cuda")
+
+    def run():
+        pending = x * 2
+        left = pending[:64] * 2
+        right = pending[64:] * 3
+        return left, right, pending[1::2] * 4
+
+    check_fusion(run)
+
+
+def test_view_write_and_resize_after_pending():
+    x = torch.arange(32, device="cuda", dtype=torch.float32)
+
+    def run():
+        base = x * 2
+        base.view(4, 8)[0].mul_(0)
+        out = base * 3
+        out.resize_(12)
         return out
 
-    # The function mutates its input, so each path needs its own copy.
-    with eager():
-        expected = run(a.clone(), b)
+    check_fusion(run)
+
+
+def test_scalar_and_detach_opt_out_preserves_boundary():
+    x = torch.randn(17, device="cuda")
+    with fused(disable_ops="mul,detach"):
+        y = (x + 1).detach()
+        assert torch_dvm.stats()["flushes"] == 1
+        y = torch.ops.aten.mul.Scalar(y, 2)
+        actual = y - 3
+    assert torch_dvm.stats()["emitted"] == 2
+    torch.testing.assert_close(actual, (x + 1) * 2 - 3)
+
+
+def test_detach_keeps_only_surviving_alias_and_chain():
+    x = torch.randn(1024, device="cuda")
+    expected_alias = x + 1
+    expected = expected_alias * 2 - 3
     with fused():
-        actual = run(a.clone(), b)
-    assert_same(actual, expected)
+        pending = x + 1
+        alias = pending.detach()
+        del pending
+        assert torch_dvm.stats()["flushes"] == 0
+        actual = alias * 2 - 3
+    assert torch_dvm.stats()["graph_sizes"] == {3: 1}
+    torch.testing.assert_close(alias, expected_alias)
+    torch.testing.assert_close(actual, expected)
 
 
-@CUDA
-def test_alias_write_through_view():
-    """Writing through a view of a Pending tensor must land."""
-    a = torch.randn(256, device="cuda")
-    b = torch.randn(256, device="cuda")
-
-    def run(x, y):
-        out = x * y
-        out.view(-1).mul_(0)
-        return out
-
-    roundtrip(run, a, b)
-
-
-@CUDA
-def test_copy_into_pending():
-    a = torch.randn(256, device="cuda")
-    b = torch.randn(256, device="cuda")
-    src = torch.randn(256, device="cuda")
-
-    def run(x, y, s):
-        out = x * y
-        out.copy_(s)
-        return out
-
-    roundtrip(run, a, b, src)
-
-
-@CUDA
-def test_view_input_on_pending_base():
-    """A view's data_ptr is offset from its base; reading it before the base is
-    computed returns uninitialised memory (observed as 0.0)."""
-    n = 4096
-    t = torch.randn(n, device="cuda")
-    b = torch.randn(n // 2, device="cuda")
-
-    def run(base, other):
-        pending = base * 2.0
-        return pending[n // 2:] * other
-
-    roundtrip(run, t, b)
-
-
-@CUDA
-def test_strided_view_input():
-    t = torch.randn(4096, device="cuda")
-    b = torch.randn(2048, device="cuda")
-    roundtrip(lambda x, y: x[::2] * y, t, b)
-
-
-@CUDA
-def test_resize_after_pending():
-    t = torch.randn(64, device="cuda")
+def test_detach_stops_gradient_without_flushing():
+    x = torch.randn(32, device="cuda", requires_grad=True)
     with fused():
-        p = t * 2
-        p.resize_(8)
-    assert p.numel() == 8
+        y = x * 2
+        alias = y.detach()
+        assert not alias.requires_grad and alias.grad_fn is None
+        assert torch_dvm.stats()["flushes"] == 0
+        grad, = torch.autograd.grad((y * alias).sum(), x)
+    torch.testing.assert_close(grad, 4 * x)
 
 
-@CUDA
-def test_partial_overlap_forces_flush():
-    """Two half-views of one storage cannot both live in the graph."""
-    n = 2048
-    t = torch.randn(n, device="cuda")
-
-    def run(x):
-        left = x[: n // 2] * 2
-        right = x[n // 2 :] * 3
-        return left, right
-
-    with eager():
-        expected = run(t)
+def test_detached_alias_mutation_resolves_pending_reads():
+    x = torch.randn(1024, device="cuda")
+    expected_original = x * 2
+    expected_read = expected_original * 3
+    expected_original.add_(1)
     with fused():
-        actual = run(t)
-    assert_same(actual[0], expected[0])
-    assert_same(actual[1], expected[1])
+        pending = x * 2
+        alias = pending.detach()
+        actual_read = pending * 3
+        version = pending._version
+        alias.add_(1)
+        assert pending._version == version + 1 == alias._version
+    torch.testing.assert_close(actual_read, expected_read)
+    torch.testing.assert_close(pending, expected_original)
+    torch.testing.assert_close(alias, expected_original)
+
+
+def test_detached_alias_preserves_saved_tensor_version_check():
+    x = torch.randn(1024, device="cuda", requires_grad=True)
+    with fused():
+        y = x * 2
+        loss = y.square().sum()
+        y.detach().add_(1)
+        with pytest.raises(RuntimeError, match="modified by an inplace operation"):
+            loss.backward()

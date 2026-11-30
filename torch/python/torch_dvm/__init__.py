@@ -21,7 +21,22 @@ installed-but-unused package is indistinguishable from stock PyTorch.
 import atexit
 import os
 
-import torch  # noqa: F401  (loads the ATen shared libraries before the extension)
+import torch  # loads the ATen shared libraries before the extension
+
+try:
+    from ._wheel import __version__, torch_cuda
+except ModuleNotFoundError:
+    # Editable installs and in-place development builds use the checkout.
+    from pathlib import Path
+
+    __version__ = (Path(__file__).resolve().parents[3] / "version.txt").read_text().strip()
+else:
+    if torch.version.cuda != torch_cuda:
+        raise ImportError(
+            f"This torch-dvm wheel requires PyTorch with CUDA {torch_cuda}, "
+            f"but installed PyTorch reports CUDA {torch.version.cuda!r}. "
+            "Install the torch-dvm wheel matching your PyTorch CUDA build."
+        )
 
 from . import _C  # noqa: F401  (loads the extension)
 from . import _sync
@@ -35,8 +50,6 @@ __all__ = [
     "flush",
     "Explorer",
 ]
-
-__version__ = "0.1.0"
 
 
 def enable(mode=None, **kwargs):

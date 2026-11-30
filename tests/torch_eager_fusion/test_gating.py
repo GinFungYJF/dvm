@@ -11,7 +11,7 @@
 # WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
 # See the License for the specific language governing permissions and
 # limitations under the License.
-"""Gating: the package must be invisible until it is explicitly turned on."""
+"""Activation, native dispatch and host reads of deferred results."""
 
 import os
 import shutil
@@ -26,7 +26,7 @@ from packaging.requirements import Requirement
 from packaging.utils import canonicalize_name
 
 import torch_dvm
-from conftest import CUDA, assert_same, eager, fused
+from conftest import CUDA, assert_same, check_fusion, fused
 
 
 def test_installed_fusion_package_works_on_its_own(tmp_path):
@@ -49,30 +49,43 @@ assert Path(torch_dvm._C.__file__).parent == Path(sys.argv[1]) / "torch_dvm"
     subprocess.run([sys.executable, "-I", "-c", code, str(tmp_path)], check=True)
 
 
-@CUDA
-def test_disabled_records_no_graph():
-    torch_dvm.disable()
-    a = torch.arange(512, device="cuda", dtype=torch.float32)
-    expected = a * 32 + 31
-    torch_dvm.reset_stats()
-    actual = a
-    for _ in range(5):
-        actual = actual * 2 + 1
-    stats = torch_dvm.stats()
-    assert stats["flushes"] == 0
-    assert stats["emitted"] == 0
-    assert_same(actual, expected)
+@pytest.mark.parametrize("enabled", [False, True])
+def test_import_gate(enabled):
+    env = os.environ.copy()
+    env.pop("TORCH_DVM_FUSION", None)
+    if enabled:
+        env["TORCH_DVM_FUSION"] = "True"
+    code = """
+import os
+import torch
+def hooks():
+    return torch.cuda.Event.record, torch.cuda.Stream.query, torch.cuda.synchronize, torch.Stream, torch.Event
+original = hooks()
+import torch_dvm
+enabled = os.environ.get("TORCH_DVM_FUSION") == "True"
+assert torch_dvm.is_enabled() == enabled
+assert all((old is not new) == enabled for old, new in zip(original, hooks()))
+assert not torch.cuda.is_initialized()
+if torch.cuda.is_available():
+    x = torch.ones(3, device="cuda")
+    out = x * 2
+    torch_dvm.flush()
+    assert torch_dvm.stats()["graph_sizes"] == ({1: 1} if enabled else {})
+    assert out.tolist() == [2., 2., 2.]
+"""
+    subprocess.run([sys.executable, "-c", code], env=env, check=True)
 
 
 @CUDA
-def test_disable_restores_dispatch():
-    """After disable(), the numeric behaviour must be unchanged again."""
-    a = torch.randn(256, device="cuda")
-    torch_dvm.enable()
-    _ = a * 2
-    torch_dvm.disable()
-    expected = a * 2
-    assert_same(expected, a.clone() * 2.0)
+def test_disable_materializes_and_restores_native_dispatch():
+    x = torch.arange(32, device="cuda", dtype=torch.float32)
+    for _ in range(2):
+        with fused():
+            pending = x * 2
+        assert torch_dvm.stats()["graph_sizes"] == {1: 1}
+        torch_dvm.reset_stats()
+        assert_same(pending + 1, x * 2 + 1)
+        assert torch_dvm.stats()["emitted"] == torch_dvm.stats()["flushes"] == 0
 
 
 @CUDA
@@ -86,11 +99,9 @@ def test_disable_restores_dispatch():
 def test_op_filter(options):
     a = torch.randn(256, device="cuda")
     b = torch.randn(256, device="cuda")
-    with eager():
-        expected_product = a * b
-        expected = (expected_product + 1) + b
+    expected_product = a * b
+    expected = (expected_product + 1) + b
     with fused(**options):
-        torch_dvm.reset_stats()
         product = a * b
         assert torch_dvm.stats()["emitted"] == 0
         actual = (product + 1) + b
@@ -99,50 +110,24 @@ def test_op_filter(options):
     assert_same(actual, expected)
 
 
-def test_env_gate_is_process_wide():
-    """TORCH_DVM_FUSION set before import installs the overrides."""
-    env = dict(os.environ)
-    env["TORCH_DVM_FUSION"] = "True"
-    code = (
-        "import torch;"
-        "original = torch.cuda.Event.record;"
-        "import torch_dvm;"
-        "assert torch.cuda.Event.record is not original;"
-        "assert not torch.cuda.is_initialized();"
-        "torch.cuda.init() if torch.cuda.is_available() else None;"
-        "print(torch_dvm.is_enabled())"
-    )
-    out = subprocess.run(
-        [sys.executable, "-c", code], env=env, capture_output=True, text=True, check=True
-    )
-    assert out.stdout.strip().endswith("True")
-
-
-def test_no_env_means_not_enabled():
-    env = dict(os.environ)
-    env.pop("TORCH_DVM_FUSION", None)
-    code = (
-        "import torch;"
-        "original = (torch.cuda.Event.record, torch.cuda.Stream.query, "
-        "torch.cuda.synchronize, torch.Stream, torch.Event);"
-        "import torch_dvm;"
-        "assert original == (torch.cuda.Event.record, torch.cuda.Stream.query, "
-        "torch.cuda.synchronize, torch.Stream, torch.Event);"
-        "assert not torch.cuda.is_initialized();"
-        "print(torch_dvm.is_enabled())"
-    )
-    out = subprocess.run(
-        [sys.executable, "-c", code], env=env, capture_output=True, text=True, check=True
-    )
-    assert out.stdout.strip().endswith("False")
+@CUDA
+@pytest.mark.parametrize("native,shape", [
+    pytest.param(lambda x: torch.nn.functional.linear(x, x), (5, 5), id="linear"),
+    pytest.param(lambda x: torch.nn.functional.conv2d(x, x), (1, 1, 3, 3), id="conv"),
+    pytest.param(lambda x: x.softmax(-1), (2, 17), id="softmax"),
+    pytest.param(torch.amax, (17,), id="amax"),
+])
+def test_native_escape_and_resume(native, shape):
+    x = torch.randn(shape, device="cuda")
+    check_fusion(lambda: native(x * 2) + 1, graphs={1: 2})
 
 
 @CUDA
-def test_auto_enable_then_disable_repeatedly():
-    a = torch.randn(128, device="cuda")
-    for _ in range(3):
-        torch_dvm.enable()
-        out = a * 2
-        torch_dvm.flush()
-        torch_dvm.disable()
-        assert_same(out, a.clone() * 2.0)
+def test_host_reads_submit_pending_work():
+    x = torch.tensor(2.5, device="cuda")
+    with fused():
+        assert (x * 2).item() == 5
+        assert torch_dvm.stats()["flushes"] == 1
+        actual = (x * 3).cpu()
+        assert torch_dvm.stats()["flushes"] == 2
+    assert actual.device.type == "cpu" and actual.item() == 7.5

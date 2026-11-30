@@ -14,6 +14,13 @@ ifeq ($(DVM_ARCH),gpu)
 OBJ += gpu_pointwise.o
 CUDA_HOME ?= /usr/local/cuda
 CUDA_ARCH ?= sm_70
+CUDA_ARCH_FLAGS = -arch=$(CUDA_ARCH)
+ifeq ($(filter-out sm_%,$(CUDA_ARCH)),)
+# Keep the first target's usual PTX fallback and add native code for each additional SM.
+CUDA_EXTRA_ARCHS := $(wordlist 2,$(words $(CUDA_ARCH)),$(CUDA_ARCH))
+CUDA_ARCH_FLAGS = -arch=$(firstword $(CUDA_ARCH)) \
+                  $(foreach sm,$(CUDA_EXTRA_ARCHS),-gencode=arch=$(patsubst sm_%,compute_%,$(sm)),code=$(sm))
+endif
 NVCC ?= $(CUDA_HOME)/bin/nvcc
 CUDA_TARGET_DIR := $(CUDA_HOME)/targets/$(shell uname -m)-linux
 CUDA_INCLUDE_DIR ?= $(if $(wildcard $(CUDA_HOME)/include/cuda_runtime.h),$(CUDA_HOME)/include,$(CUDA_TARGET_DIR)/include)
@@ -104,7 +111,7 @@ check-shared: all
 
 # Record build settings so changes to the toolchain or flags invalidate stale objects.
 .dvm-build-config: FORCE
-	@$(PYTHON) scripts/build_config.py $@ '$(DVM_ARCH)' '$(CXX)' '$(CFLAGS)' '$(NVCC)' '$(CUDA_ARCH)' '$(PRE_ASCEND)' '$(PYBIND11_INCLUDES)' '$(LDFLAGS)' '$(LD_FLAGS)'
+	@$(PYTHON) scripts/build_config.py $@ '$(DVM_ARCH)' '$(CXX)' '$(CFLAGS)' '$(NVCC)' '$(CUDA_ARCH_FLAGS)' '$(PRE_ASCEND)' '$(PYBIND11_INCLUDES)' '$(LDFLAGS)' '$(LD_FLAGS)'
 
 $(OBJ) vm.o pybind_api.o dry_run.o: .dvm-build-config
 
@@ -135,7 +142,7 @@ ${OBJ}: %.o: %.cc $(HEADERS)
 ifeq ($(DVM_ARCH),gpu)
 vm.o: vm_gpu.cu isa.h vm_gpu.h gpu_pointwise.h gpu_pointwise.cuh $(GPU_RUNOP_CHECK)
 	python3 scripts/check_gpu_dispatch.py src/vm_gpu.h src/vm_gpu.cu
-	$(NVCC) -c -O2 --std=c++17 -DDVM_ARCH_GPU -arch=$(CUDA_ARCH) --jump-table-density=60 -Xcompiler -fPIC -I./include -I./src $< -o $@
+	$(NVCC) -c -O2 --std=c++17 -DDVM_ARCH_GPU $(CUDA_ARCH_FLAGS) --jump-table-density=60 -Xcompiler -fPIC -I./include -I./src $< -o $@
 else
 VMAIN_OFFSET=0x$$(llvm-objdump -t vm_aic_c220.o | grep " dvm_mix_aic$$" | awk '{print $$5}')
 VMAIN_C310_OFFSET=0x$$(llvm-objdump -t vm_aic_c310.o | grep " dvm_mix_aic$$" | awk '{print $$5}')

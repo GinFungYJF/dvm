@@ -96,7 +96,7 @@ python -m pip install dist/dvm_py-*.whl
 python -c "import dvm; print(dvm.__file__)"
 ```
 
-The default Ascend build writes the `dvm_py` wheel to `dist/`. The wheel includes `libdvm.so`, the Python extension and the public headers.
+The default Ascend build writes the `dvm_py` wheel, native libraries and device kernels to `dist/`. The wheel includes `libdvm.so`, the Python extension and the public headers.
 
 To compile the host code with Clang, run the following command.
 

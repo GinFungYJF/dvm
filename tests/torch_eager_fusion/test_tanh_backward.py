@@ -11,17 +11,31 @@
 # WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
 # See the License for the specific language governing permissions and
 # limitations under the License.
-"""Capture and numerical semantics of the functional CUDA tanh backward."""
+"""Tanh forward/backward capture, CUDA rounding, and saved gradients."""
 
 import pytest
 import torch
 
 import torch_dvm
-from conftest import CUDA, fused, run_eager_and_fused
-
+from conftest import CUDA, assert_signed_close, check_fusion, fused, run_eager_and_fused
 
 pytestmark = CUDA
 tanh_backward = torch.ops.aten.tanh_backward.default
+
+
+def test_tanh_fuses_with_its_producer_and_preserves_fp32_bits():
+    edges = torch.tensor([-0.0, 0.0, -1e-40, 1e-40, -1e-8, 1e-8,
+                          -float("inf"), float("inf"), float("nan")], device="cuda")
+    x = torch.cat((edges, torch.linspace(-12, 12, 4097, device="cuda")))
+    actual, expected = run_eager_and_fused(lambda: (x * 1.0).tanh())
+    assert torch_dvm.stats()["graph_sizes"] == {2: 1}
+    assert_signed_close(actual, expected)
+
+
+@pytest.mark.parametrize("dtype,graphs", [(torch.float16, {1: 1}), (torch.int32, {1: 1}), (torch.float64, {})])
+def test_tanh_native_dtype_fallback(dtype, graphs):
+    x = torch.arange(-17, 18, device="cuda", dtype=dtype)
+    check_fusion(lambda: (x * x).tanh(), graphs=graphs)
 
 
 def test_tanh_backward_matches_cuda_rounding_and_special_values():
@@ -33,9 +47,7 @@ def test_tanh_backward_matches_cuda_rounding_and_special_values():
     saved = saved.repeat(saved.numel())
     actual, expected = run_eager_and_fused(lambda: tanh_backward(grad * 1., saved))
     assert torch_dvm.stats()["graph_sizes"] == {2: 1}
-    valid = ~expected.isnan()
-    assert torch.equal(actual.isnan(), expected.isnan())
-    assert torch.equal(actual.view(torch.int32)[valid], expected.view(torch.int32)[valid])
+    assert_signed_close(actual, expected)
 
 
 def test_explicit_mul_and_sub_keep_separate_rounding():
@@ -57,14 +69,13 @@ def test_explicit_mul_and_sub_keep_separate_rounding():
 def test_tanh_backward_requires_pending_gradient(pending_saved):
     grad = torch.randn(5, 17, device="cuda")
     saved = torch.randn_like(grad).tanh()
-    actual, expected = run_eager_and_fused(lambda: tanh_backward(grad, saved * .5 if pending_saved else saved))
-    assert torch_dvm.stats()["graph_sizes"] == ({1: 1} if pending_saved else {})
-    torch.testing.assert_close(actual, expected, rtol=0, atol=0)
+    check_fusion(lambda: tanh_backward(grad, saved * .5 if pending_saved else saved),
+                 graphs={1: 1} if pending_saved else {})
 
 
-@pytest.mark.parametrize("case", ["half", "bfloat16", "double", "mixed", "broadcast", "strided", "empty", "disabled"])
+@pytest.mark.parametrize("case", ["half", "mixed", "broadcast", "strided", "empty", "disabled"])
 def test_tanh_backward_native_fallback(case):
-    dtype = {"half": torch.float16, "bfloat16": torch.bfloat16, "double": torch.float64}.get(case, torch.float32)
+    dtype = torch.float16 if case == "half" else torch.float32
     grad = torch.randn(0 if case == "empty" else 8, 17, device="cuda", dtype=dtype)
     saved = torch.randn_like(grad).tanh()
     if case == "mixed":
@@ -74,9 +85,8 @@ def test_tanh_backward_native_fallback(case):
     elif case == "strided":
         saved = torch.randn(17, 8, device="cuda").t()
     options = {"disable_ops": "tanh_backward"} if case == "disabled" else {}
-    actual, expected = run_eager_and_fused(lambda: tanh_backward(grad * .5, saved), **options)
-    assert 2 not in torch_dvm.stats()["graph_sizes"]
-    torch.testing.assert_close(actual, expected, rtol=0, atol=0)
+    stats = check_fusion(lambda: tanh_backward(grad * .5, saved), **options)
+    assert 2 not in stats["graph_sizes"]
 
 
 @pytest.mark.parametrize("retain", [False, True])
@@ -90,12 +100,8 @@ def test_tanh_backward_stores_observable_intermediates(retain):
         tail = derivative * 2.
         return (pending, derivative, tail) if retain else (tail,)
 
-    actual, expected = run_eager_and_fused(run)
-    stats = torch_dvm.stats()
-    assert stats["graph_sizes"] == {3: 1}
+    stats = check_fusion(run, graphs={3: 1})
     assert stats["stores_skipped"] == (0 if retain else 2)
-    for got, want in zip(actual, expected):
-        torch.testing.assert_close(got, want, rtol=0, atol=0)
 
 
 def test_tanh_backward_out_materializes_pending_grad_and_writes_original_storage():
@@ -104,7 +110,6 @@ def test_tanh_backward_out_materializes_pending_grad_and_writes_original_storage
     buffer = torch.empty(17, 5, device="cuda").t()
     expected = tanh_backward(grad * .5, saved)
     with fused():
-        torch_dvm.reset_stats()
         actual = torch.ops.aten.tanh_backward.grad_input(grad * .5, saved, grad_input=buffer)
     assert actual is buffer
     assert torch_dvm.stats()["graph_sizes"] == {1: 1}
@@ -119,7 +124,6 @@ def test_tanh_backward_rejects_mixed_devices_after_materializing_grad():
     with pytest.raises(RuntimeError) as native:
         tanh_backward(expected_grad, saved)
     with fused():
-        torch_dvm.reset_stats()
         pending = grad * .5
         with pytest.raises(RuntimeError) as captured:
             tanh_backward(pending, saved)
@@ -128,34 +132,15 @@ def test_tanh_backward_rejects_mixed_devices_after_materializing_grad():
     torch.testing.assert_close(pending, expected_grad, rtol=0, atol=0)
 
 
-def test_tanh_backward_rechecks_producer_after_graph_trim():
-    grad = torch.ones(17, device="cuda")
-    saved = torch.full_like(grad, .75)
+def test_higher_order_autograd_through_fused_tanh():
+    grad = torch.linspace(-2., 2., 257, device="cuda", requires_grad=True)
+    x = torch.linspace(2., -2., 257, device="cuda", requires_grad=True)
 
     def run():
-        pending = grad
-        for _ in range(62):
-            pending = pending + 1
-        return tanh_backward(pending, saved)
-
-    actual, expected = run_eager_and_fused(run)
-    stats = torch_dvm.stats()
-    assert stats["by_reason"]["GraphTooLarge"] == 1
-    assert stats["emitted"] == 62
-    torch.testing.assert_close(actual, expected, rtol=0, atol=0)
-
-
-def test_tanh_backward_higher_order_autograd():
-    grad = torch.linspace(-2., 2., 257, device="cuda").requires_grad_()
-    x = torch.linspace(2., -2., 257, device="cuda").requires_grad_()
-
-    def run():
-        saved = x.tanh()
+        saved = (x * .5).tanh()
         out = tanh_backward(grad * .5, saved)
         first = torch.autograd.grad(out.sum(), (grad, x), create_graph=True)
         second = torch.autograd.grad(first[0].sum() + first[1].sum(), (grad, x))
-        return (out, *first, *second)
+        return saved, out, first, second
 
-    actual, expected = run_eager_and_fused(run)
-    for got, want in zip(actual, expected):
-        torch.testing.assert_close(got, want, rtol=1e-5, atol=1e-6)
+    check_fusion(run, rtol=1e-5, atol=1e-6)

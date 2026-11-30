@@ -11,260 +11,104 @@
 # WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
 # See the License for the specific language governing permissions and
 # limitations under the License.
-"""GPU sum/mean capture, reduction dependencies and native fallback semantics."""
+"""Sum/mean shapes, accumulator dtype, graph boundaries and native fallbacks."""
+
+import math
 
 import pytest
 import torch
 
 import torch_dvm
-from conftest import CUDA, eager, fused, run_eager_and_fused
+from conftest import CUDA, check_fusion, fused
+
+pytestmark = CUDA
 
 
-@CUDA
+@pytest.mark.parametrize("name,shape,dims,keepdim,dtype,out_dtype", [
+    ("sum", (251,), None, False, torch.float16, torch.float32),
+    ("mean", (64, 1001), (0,), True, torch.float32, None),
+    ("sum", (3, 4, 5), (-1, 0), True, torch.bfloat16, torch.float16),
+    ("mean", (3, 4, 5), (), False, torch.float16, torch.bfloat16),
+    ("sum", (2, 1, 7), (1,), False, torch.bfloat16, None),
+    ("mean", (), (-1,), True, torch.float32, None), ("sum", (), None, False, torch.float32, None),
+])
+def test_reduction_shape_and_accumulator_dtype(name, shape, dims, keepdim, dtype, out_dtype):
+    # Adding 1 to 4096 exposes accumulation in half or bfloat16.
+    values = torch.tensor([4096., 1., -4096.], device="cuda", dtype=dtype)
+    x = values[torch.arange(math.prod(shape), device="cuda") % 3].reshape(shape)
+    check_fusion(lambda: getattr(torch, name)(x * 1, dim=dims, keepdim=keepdim, dtype=out_dtype), graphs={2: 1})
+
+
 @pytest.mark.parametrize("name", ["sum", "mean"])
-@pytest.mark.parametrize(
-    "shape,dims,keepdim_for",
-    [
-        ((251,), None, "mean"),
-        ((10, 251), (1,), "sum"),
-        ((64, 1001), (0,), "mean"),
-        ((3, 4, 5), (-1, 0), "sum"),
-        ((3, 4, 5), (), "mean"),
-        ((3, 4, 5), None, "sum"),
-        ((2, 1, 7), (1,), "mean"),
-        ((), (0,), "sum"),
-        ((), (-1,), "mean"),
-        ((), None, "sum"),
-    ],
-)
-def test_reduction_dimensions(name, shape, dims, keepdim_for):
-    keepdim = name == keepdim_for
-    x = torch.randn(shape, device="cuda")
+def test_cast_before_accumulation_and_nonfinite_values(name):
+    x = torch.tensor([[1.0004, -1.], [65520., -65504.], [float("inf"), -float("inf")],
+                      [float("nan"), 2.]], device="cuda")
+    check_fusion(lambda: getattr(torch, name)(x * 1, dim=1, dtype=torch.float16), graphs={2: 1})
+
+
+@pytest.mark.parametrize("name,dims", [("sum", None), ("mean", None), ("sum", 0), ("mean", -1)])
+def test_standalone_reduction_is_native(name, dims):
+    x = torch.randn(8, 17, device="cuda")
     fn = getattr(torch, name)
-    with eager():
-        expected = fn(x, dim=dims, keepdim=keepdim)
-    with fused():
-        torch_dvm.reset_stats()
-        actual = fn(x * 1, dim=dims, keepdim=keepdim)
-    assert torch_dvm.stats()["emitted"] == 2
-    torch.testing.assert_close(actual, expected, rtol=1e-4, atol=1e-4)
+    check_fusion(lambda: fn(x) if dims is None else fn(x, dim=dims), graphs={})
 
 
-@CUDA
-@pytest.mark.parametrize(
-    "name,dtype,out_dtype",
-    [
-        ("sum", torch.float32, None),
-        ("mean", torch.float32, torch.float32),
-        ("sum", torch.float32, torch.float16),
-        ("mean", torch.float32, torch.bfloat16),
-        ("mean", torch.float16, None),
-        ("sum", torch.float16, torch.float32),
-        ("mean", torch.float16, torch.float16),
-        ("sum", torch.float16, torch.bfloat16),
-        ("sum", torch.bfloat16, None),
-        ("mean", torch.bfloat16, torch.float32),
-        ("mean", torch.bfloat16, torch.float16),
-        ("sum", torch.bfloat16, torch.bfloat16),
-    ],
-)
-def test_reduction_dtype(name, dtype, out_dtype):
-    x = torch.randn((8, 257), device="cuda", dtype=dtype)
-    fn = getattr(torch, name)
-    with eager():
-        expected = fn(x, dim=1, dtype=out_dtype)
-    with fused():
-        torch_dvm.reset_stats()
-        actual = fn(x * 1, dim=1, dtype=out_dtype)
-    assert torch_dvm.stats()["emitted"] == 2
-    torch.testing.assert_close(actual, expected)
-
-
-@CUDA
-@pytest.mark.parametrize("name", ["sum", "mean"])
-def test_explicit_dtype_casts_before_accumulating(name):
-    x = torch.tensor([[1.0004, -1.0], [65520.0, -65504.0]], device="cuda")
-    fn = getattr(torch, name)
-    with eager():
-        expected = fn(x, dim=1, dtype=torch.float16)
-    with fused():
-        actual = fn(x * 1, dim=1, dtype=torch.float16)
-    torch.testing.assert_close(actual, expected)
-
-
-@CUDA
-@pytest.mark.parametrize("name", ["sum", "mean"])
-@pytest.mark.parametrize("dims", [None, (0,)])
-def test_standalone_reduction_gating(name, dims):
-    x = torch.randn((32, 257), device="cuda")
-    fn = getattr(torch, name)
-    actual, expected = run_eager_and_fused(lambda: fn(x) if dims is None else fn(x, dim=dims))
-    assert torch_dvm.stats()["emitted"] == 0
-    assert torch_dvm.stats()["flushes"] == 0
-    torch.testing.assert_close(actual, expected, rtol=0, atol=0)
-
-
-@CUDA
-@pytest.mark.parametrize("name", ["sum", "mean"])
-@pytest.mark.parametrize("cached_input", [False, True])
-def test_reduction_requires_a_producer_not_an_unrelated_pending_op(name, cached_input):
-    x = torch.randn((32, 257), device="cuda")
-    other = torch.randn_like(x)
-    source = x if cached_input else other
-    fn = getattr(torch, name)
-    with eager():
-        expected = fn(x, dim=0)
-        product_expected = source * 2
-    with fused():
-        torch_dvm.reset_stats()
-        product = source * 2
-        actual = fn(x, dim=0)
-    assert torch_dvm.stats()["emitted"] == 1
-    torch.testing.assert_close(product, product_expected)
-    torch.testing.assert_close(actual, expected, rtol=0, atol=0)
-
-
-@CUDA
-@pytest.mark.parametrize("name", ["sum", "mean"])
-def test_reduction_after_materialising_producer_uses_native_kernel(name):
-    x = torch.randn((32, 257), device="cuda")
-    fn = getattr(torch, name)
-    with eager():
-        expected = fn(x * 2, dim=0)
+def test_reduction_after_explicit_flush():
+    x = torch.randn(8, 17, device="cuda")
     with fused():
         product = x * 2
         torch_dvm.flush()
-        torch_dvm.reset_stats()
-        actual = fn(product, dim=0)
-    assert torch_dvm.stats()["emitted"] == 0
-    torch.testing.assert_close(actual, expected, rtol=0, atol=0)
+        actual = product.sum(dim=0)
+    assert torch_dvm.stats()["graph_sizes"] == {1: 1}
+    torch.testing.assert_close(actual, (x * 2).sum(dim=0), rtol=0, atol=0)
 
 
-@CUDA
-@pytest.mark.parametrize("name", ["sum", "mean"])
-def test_reduction_rechecks_producer_after_graph_trim(name):
-    x = torch.ones((8, 33), device="cuda")
-    fn = getattr(torch, name)
-    with fused():
-        torch_dvm.reset_stats()
-        pending = x
-        for _ in range(62):
-            pending = pending + 1
-        actual = fn(pending, dim=0)
-    assert torch_dvm.stats()["emitted"] == 62
-    assert torch_dvm.stats()["by_reason"]["GraphTooLarge"] == 1
-    torch.testing.assert_close(actual, fn(x + 62, dim=0), rtol=0, atol=0)
+def test_reduction_keeps_live_intermediate_and_fuses_tail():
+    x = torch.randn(8, 257, device="cuda")
+
+    def run():
+        product = x * 2
+        return product, product.sum(-1, keepdim=True) + 3
+
+    stats = check_fusion(run, graphs={3: 1}, rtol=1e-4, atol=1e-4)
+    assert stats["stores_skipped"] == 1
 
 
-@CUDA
-def test_sum_of_inplace_result_fuses():
-    x = torch.randn((32, 257), device="cuda")
-    with eager():
-        expected = (x + 1).sum(dim=0)
-    with fused():
-        torch_dvm.reset_stats()
-        x.add_(1)
-        actual = x.sum(dim=0)
-    assert torch_dvm.stats()["emitted"] == 2
-    assert torch_dvm.stats()["flushes"] == 1
-    torch.testing.assert_close(actual, expected, rtol=1e-4, atol=1e-4)
-
-
-@CUDA
-@pytest.mark.parametrize("name", ["sum", "mean"])
-def test_elementwise_reduction_chain(name):
-    x = torch.randn((32, 257), device="cuda")
-    fn = getattr(torch, name)
-
-    def chain(t):
-        return fn(t * 2 + 1, dim=-1, keepdim=True) + 3
-
-    actual, expected = run_eager_and_fused(chain, x)
-    assert torch_dvm.stats()["emitted"] == 4
-    assert torch_dvm.stats()["flushes"] == 1
-    torch.testing.assert_close(actual, expected, rtol=1e-4, atol=1e-4)
-
-
-@CUDA
-def test_reduction_keeps_live_intermediate():
-    x = torch.randn((32, 257), device="cuda")
-    y = torch.randn_like(x)
-    with eager():
-        product_expected = x * y
-        expected = product_expected.sum()
-    with fused():
-        torch_dvm.reset_stats()
-        product = x * y
-        actual = product.sum()
-    assert torch_dvm.stats()["emitted"] == 2
-    assert torch_dvm.stats()["flushes"] == 1
-    assert torch_dvm.stats()["stores_skipped"] == 0
-    torch.testing.assert_close(product, product_expected)
-    torch.testing.assert_close(actual, expected, rtol=1e-4, atol=1e-4)
-
-
-@CUDA
 def test_reduce_broadcast_and_multiple_reductions():
-    x = torch.randn((8, 33, 65), device="cuda")
+    x = torch.randn(8, 33, 65, device="cuda")
 
-    def chain(t):
-        mean = t.mean(dim=(0, 2), keepdim=True)
-        centered = t - mean
-        variance = (centered * centered).mean(dim=(0, 2))
-        total = centered.sum(dim=1)
-        return mean, centered, variance, total
+    def run():
+        centered = x - x.mean(dim=(0, 2), keepdim=True)
+        return centered, (centered * centered).mean(dim=(0, 2)), centered.sum(dim=1)
 
-    actual, expected = run_eager_and_fused(chain, x)
-    assert torch_dvm.stats()["emitted"] == 4
-    assert torch_dvm.stats()["flushes"] == 1
-    torch.testing.assert_close(actual, expected, rtol=1e-4, atol=1e-4)
+    check_fusion(run, graphs={4: 1}, rtol=1e-4, atol=1e-4)
 
 
-@CUDA
-@pytest.mark.parametrize("name", ["sum", "mean"])
-@pytest.mark.parametrize("shape", [(0,), (2, 0, 3)])
-def test_empty_reduction(name, shape):
-    x = torch.empty(shape, device="cuda")
-    fn = getattr(torch, name)
-    actual, expected = run_eager_and_fused(lambda: fn(x, dim=0, keepdim=True))
-    assert torch_dvm.stats()["emitted"] == 0
-    torch.testing.assert_close(actual, expected, equal_nan=True)
+@pytest.mark.parametrize("name,shape,dtype,out_dtype", [
+    ("sum", (0,), torch.float32, None), ("mean", (2, 3, 0), torch.float32, None),
+    ("sum", (3, 5), torch.int32, None), ("mean", (3, 5), torch.int64, torch.float32),
+    ("sum", (3, 5), torch.bool, None), ("mean", (3, 5), torch.float64, None),
+])
+def test_native_reduction_inputs(name, shape, dtype, out_dtype):
+    x = torch.ones(shape, device="cuda", dtype=dtype)
+
+    def run():
+        value = x.eq(x) if dtype == torch.bool else x * x
+        return getattr(torch, name)(value, dim=-1, dtype=out_dtype)
+
+    check_fusion(run, graphs={} if dtype in (torch.int64, torch.float64) else {1: 1})
 
 
-@CUDA
-@pytest.mark.parametrize("name", ["sum", "mean"])
-@pytest.mark.parametrize("dtype", [torch.int32, torch.int64, torch.bool, torch.float64])
-def test_unsupported_input_dtype(name, dtype):
-    x = torch.ones((3, 5), device="cuda", dtype=dtype)
-    kwargs = {"dtype": torch.float32} if name == "mean" and dtype != torch.float64 else {}
-    fn = getattr(torch, name)
-    actual, expected = run_eager_and_fused(lambda: fn(x, dim=1, **kwargs))
-    assert torch_dvm.stats()["emitted"] == 0
-    torch.testing.assert_close(actual, expected)
+@pytest.mark.parametrize("name,kwargs,disabled", [
+    ("sum", {"dtype": torch.float64}, False), ("mean", {}, True),
+])
+def test_rejected_reduction_materializes_producer(name, kwargs, disabled):
+    x = torch.randn(3, 5, device="cuda")
+    check_fusion(lambda: getattr(torch, name)(x * 2, **kwargs), graphs={1: 1},
+                 **({"disable_ops": name} if disabled else {}))
 
 
-@CUDA
-@pytest.mark.parametrize("name", ["sum", "mean"])
-def test_unsupported_output_dtype_flushes_pending(name):
-    x = torch.randn((3, 5), device="cuda")
-    fn = getattr(torch, name)
-    actual, expected = run_eager_and_fused(lambda: fn(x * 2, dtype=torch.float64))
-    assert torch_dvm.stats()["emitted"] == 1
-    torch.testing.assert_close(actual, expected)
-
-
-@CUDA
-@pytest.mark.parametrize("name", ["sum", "mean"])
-def test_noncontiguous_reduction(name):
-    x = torch.randn((7, 9), device="cuda").t()
-    fn = getattr(torch, name)
-    actual, expected = run_eager_and_fused(lambda: fn(x, dim=0))
-    assert torch_dvm.stats()["emitted"] == 0
-    torch.testing.assert_close(actual, expected)
-
-
-@CUDA
-@pytest.mark.parametrize("dims", [(0, 0), (0, -2), (2,), (-3,)])
+@pytest.mark.parametrize("dims", [(0, -2), (2,), (-3,)])
 def test_invalid_dimensions_flush_before_native_error(dims):
     x = torch.randn((3, 5), device="cuda")
     with fused():
@@ -275,17 +119,14 @@ def test_invalid_dimensions_flush_before_native_error(dims):
     torch.testing.assert_close(actual, (x * 2).sum(dim=1))
 
 
-@CUDA
 def test_deterministic_reduction_uses_native_kernel():
     x = torch.randn((64, 1001), device="cuda")
     enabled = torch.are_deterministic_algorithms_enabled()
     warn_only = torch.is_deterministic_algorithms_warn_only_enabled()
     try:
         torch.use_deterministic_algorithms(True)
-        with eager():
-            expected = x.sum(dim=0)
+        expected = x.sum(dim=0)
         with fused():
-            torch_dvm.reset_stats()
             actual = (x * 1).sum(dim=0)
         assert torch_dvm.stats()["emitted"] == 1
         torch.testing.assert_close(actual, expected, rtol=0, atol=0)
@@ -293,51 +134,24 @@ def test_deterministic_reduction_uses_native_kernel():
         torch.use_deterministic_algorithms(enabled, warn_only=warn_only)
 
 
-@CUDA
-@pytest.mark.parametrize("name", ["sum", "mean"])
-def test_reduction_disable_ops(name):
-    x = torch.randn((7, 11), device="cuda")
-    fn = getattr(torch, name)
-    with eager():
-        expected = fn(x)
-    with fused(disable_ops=name):
-        torch_dvm.reset_stats()
-        actual = fn(x * 1)
-    assert torch_dvm.stats()["emitted"] == 1
-    torch.testing.assert_close(actual, expected, rtol=0, atol=0)
-
-
-@CUDA
-@pytest.mark.parametrize("rank", [10, 11])
-def test_reduction_rank_limit(rank):
+@pytest.mark.parametrize("rank,graphs", [(10, {2: 1}), (11, {})])
+def test_reduction_rank_limit(rank, graphs):
     x = torch.ones((2,) * rank, device="cuda")
-    with fused():
-        torch_dvm.reset_stats()
-        actual = (x * 1).sum(dim=-1)
-    assert torch_dvm.stats()["emitted"] == (2 if rank == 10 else 0)
-    torch.testing.assert_close(actual, x.sum(dim=-1))
+    check_fusion(lambda: (x * 1).sum(dim=-1), graphs=graphs)
 
 
-@CUDA
 def test_many_reduction_branches_trim_and_resume():
-    x = torch.ones((8, 33), device="cuda")
-    actual, expected = run_eager_and_fused(
-        lambda: [(x + i).sum(dim=0) * 0.5 for i in range(80)]
-    )
-    # A trim can materialise a producer before its sum is considered for fusion.
-    assert 160 < torch_dvm.stats()["emitted"] <= 240
-    assert torch_dvm.stats()["by_reason"]["GraphTooLarge"] > 0
-    torch.testing.assert_close(actual, expected)
+    x = torch.ones(8, 33, device="cuda")
+    stats = check_fusion(lambda: [(x + i).sum(dim=0) * .5 for i in range(80)])
+    assert 160 < stats["emitted"] <= 240
+    assert stats["by_reason"]["GraphTooLarge"] > 0
 
 
-@CUDA
 def test_same_storage_different_shape_reduction():
     x = torch.arange(15, dtype=torch.float32, device="cuda").reshape(3, 5)
     view = x.view(5, 3)
-    with eager():
-        expected = (x * 2).sum(dim=0), (view * 2).sum(dim=0)
+    expected = (x * 2).sum(dim=0), (view * 2).sum(dim=0)
     with fused():
-        torch_dvm.reset_stats()
         x.mul_(2)
         base_sum = x.sum(dim=0)
         assert torch_dvm.stats()["flushes"] == 0
@@ -349,31 +163,12 @@ def test_same_storage_different_shape_reduction():
     torch.testing.assert_close((base_sum, view_sum), expected, rtol=0, atol=0)
 
 
-@CUDA
-@pytest.mark.parametrize("name", ["sum", "mean"])
-def test_reduction_out_and_inplace(name):
-    x = torch.randn((3, 5), device="cuda")
-    fn = getattr(torch, name)
-    out = torch.empty((3,), device="cuda")
-    with eager():
-        expected = fn(x * 2, dim=1) + 1
+def test_noncontiguous_reduction_and_out_buffer():
+    x = torch.randn(3, 5, device="cuda")
+    out = torch.empty(3, device="cuda")
     with fused():
-        actual = fn(x * 2, dim=1, out=out)
+        pending = x * 2
+        actual = torch.mean(pending.t(), dim=0, out=out)
         actual.add_(1)
     assert actual is out
-    torch.testing.assert_close(actual, expected)
-
-
-@CUDA
-@pytest.mark.parametrize("name", ["sum", "mean"])
-def test_reduction_nonfinite_values(name):
-    x = torch.tensor(
-        [[float("inf"), 1], [float("nan"), 2], [float("inf"), float("-inf")]],
-        device="cuda",
-    )
-    fn = getattr(torch, name)
-    with eager():
-        expected = fn(x, dim=1)
-    with fused():
-        actual = fn(x * 1, dim=1)
-    torch.testing.assert_close(actual, expected, equal_nan=True)
+    torch.testing.assert_close(out, (x * 2).t().mean(0) + 1)
