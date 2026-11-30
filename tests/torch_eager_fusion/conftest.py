@@ -11,72 +11,58 @@
 # WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
 # See the License for the specific language governing permissions and
 # limitations under the License.
-"""Shared harness for the eager-fusion tests."""
+"""Shared helpers for comparing eager CUDA execution with fusion."""
 
-import contextlib
+from contextlib import contextmanager
 
 import pytest
 import torch
 
 torch_dvm = pytest.importorskip("torch_dvm")
-
 CUDA = pytest.mark.skipif(not torch.cuda.is_available(), reason="needs a CUDA device")
-FLOAT_DTYPES = (torch.float32, torch.float16, torch.bfloat16)
 
 
-def pairwise_cases(rows, columns, levels):
-    """Rotate the shortest axis across the other two to cover every pair."""
-    assert 0 < len(levels) <= min(len(rows), len(columns)), "pass the shortest axis last"
-    return [
-        (row, column, levels[(i + j) % len(levels)])
-        for i, row in enumerate(rows)
-        for j, column in enumerate(columns)
-    ]
+@pytest.fixture(autouse=True)
+def reset_fusion():
+    torch_dvm.disable()
+    yield
+    torch_dvm.disable()
 
 
-@contextlib.contextmanager
-def fused(**kwargs):
-    """Run a block with fusion on, then materialise and turn it off again."""
-    torch_dvm.enable(**kwargs)
+@contextmanager
+def fused(**options):
+    torch_dvm.enable(**options)
     try:
+        torch_dvm.reset_stats()
         yield
-        torch_dvm.flush()
     finally:
         torch_dvm.disable()
 
 
-@contextlib.contextmanager
-def eager():
-    """Run a block with fusion off, as the reference."""
-    torch_dvm.disable()
-    yield
-
-
-def run_eager_and_fused(fn, *args, **fusion_options):
-    """Return the fused and eager results with fresh stats for the fused call."""
-    with eager():
-        expected = fn(*args)
-    with fused(**fusion_options):
-        torch_dvm.reset_stats()
+def run_eager_and_fused(fn, *args, **options):
+    """Functions that mutate inputs must create fresh copies for each call."""
+    expected = fn(*args)
+    with fused(**options):
         actual = fn(*args)
     return actual, expected
 
 
-def assert_same(actual, expected, tol=0.0):
-    """Compare against the eager reference. Default requires bit-exactness."""
-    torch.cuda.synchronize()
-    a = actual.float()
-    b = expected.float()
-    assert a.shape == b.shape, "shape {} != {}".format(tuple(a.shape), tuple(b.shape))
-    diff = (a - b).abs().max().item() if a.numel() else 0.0
-    assert diff <= tol, "maxdiff {:.3e} exceeds {:.3e}".format(diff, tol)
+def check_fusion(fn, *args, graphs=None, rtol=0, atol=0, **options):
+    """Compare native values, shapes and dtypes, and optionally the captured graphs."""
+    actual, expected = run_eager_and_fused(fn, *args, **options)
+    torch.testing.assert_close(actual, expected, rtol=rtol, atol=atol, equal_nan=True)
+    stats = torch_dvm.stats()
+    if graphs is not None:
+        assert stats["graph_sizes"] == graphs
+    return stats
 
 
-def roundtrip(fn, *args, tol=0.0):
-    """Run fn eagerly, then fused, and compare. Returns the fused result."""
-    with eager():
-        expected = fn(*args)
-    with fused():
-        actual = fn(*args)
-    assert_same(actual, expected, tol)
-    return actual
+def assert_same(actual, expected):
+    torch.testing.assert_close(actual, expected, rtol=0, atol=0)
+
+
+def assert_signed_close(actual, expected, *, rtol=0, atol=0):
+    """Match NaNs by position and distinguish positive and negative zero."""
+    torch.testing.assert_close(actual, expected, rtol=rtol, atol=atol, equal_nan=True)
+    zeros = expected == 0
+    assert torch.equal(torch.signbit(actual[zeros]), torch.signbit(expected[zeros]))

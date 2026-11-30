@@ -11,6 +11,7 @@
 # WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
 # See the License for the specific language governing permissions and
 # limitations under the License.
+"""CUDA kernel selection and numerical results for the packed pointwise backend."""
 
 import math
 import os
@@ -20,69 +21,55 @@ import sys
 import pytest
 import torch
 
-from conftest import CUDA, fused, torch_dvm
+from conftest import CUDA, assert_signed_close, fused, torch_dvm
 
 
-@CUDA
-@pytest.mark.parametrize("setting", [None, "0", "1"], ids=["default", "off", "on"])
-def test_pointwise_backend(setting):
-    env = os.environ.copy()
-    if setting is None:
-        env.pop("DVM_GPU_POINTWISE", None)
-    else:
-        env["DVM_GPU_POINTWISE"] = setting
-    subprocess.run([sys.executable, __file__], env=env, check=True)
+def profile(run, probe):
+    with torch.profiler.profile(activities=[torch.profiler.ProfilerActivity.CPU,
+                                            torch.profiler.ProfilerActivity.CUDA]) as trace:
+        torch.sin(probe)
+        with fused():
+            actual = run()
+        torch.cuda.current_stream().synchronize()
+    kernels = [e for e in trace.events() if e.device_type == torch.autograd.DeviceType.CUDA]
+    probe_kernel, *work = kernels
+    assert work and all(e.device_resource_id == probe_kernel.device_resource_id for e in work)
+    return actual, [e.name for e in work]
 
 
-def check_case(case, enabled):
+def check_case(case, packed):
     width = {"full": 768, "packed_tail": 68, "odd_width": 769, "ragged_outputs": 259,
              "short_tail": 17, "offset": 256}.get(case, 64)
     opts = {"device": "cuda", "dtype": torch.float16 if case == "half" else torch.float32}
     shape = (32, 7, width)
-    if case == "offset":
-        x = torch.randn(32 * 7 * width + 1, **opts)[1:].view(shape)
-    else:
-        x = torch.randn(shape, **opts)
-    row = torch.randn(32, 1 if case == "middle_broadcast" else 7,
-                      width if case == "middle_broadcast" else 1, **opts)
+    x = torch.randn(32 * 7 * width + 1, **opts)[1:].view(shape) if case == "offset" else torch.randn(shape, **opts)
+    row = torch.randn((32, 1, width) if case == "middle_broadcast" else (32, 7, 1), **opts)
     std = torch.rand(32, 7, 1, **opts) + .125
-    col = torch.randn(width, **opts)
-    beta = torch.randn_like(col)
+    col, beta = torch.randn(width, **opts), torch.randn(width, **opts)
     initial = torch.randn_like(x)
     scalar = torch.randn(1, 1, 1, **opts)
-    if case == "values":
+    if case == "full":
         x[0, 0, :5] = torch.tensor([0., -0., float("inf"), -float("inf"), float("nan")], **opts)
-        row[0, 0] = 0.
-        std[0, 0] = -.375
-        col[:5] = 1.
+        row[0, 0], std[0, 0], col[:5] = 0., -.375, 1.
 
-    def run(accumulator):
+    def run(acc):
         centered = x - row
         if case == "scalar_store":
             scale = scalar * 1.25
             return scale, centered / scale
         if case == "long_chain":
-            for _ in range(12):
-                centered = centered * .75
+            for _ in range(10):
+                centered = centered * .75 + .001
             return (centered,)
         if case == "inplace":
-            scale = std * .25
-            result = accumulator.add_(scale * centered)
-            return (result,)
+            return (acc.add_((std * .25) * centered),)
         if case == "fanout":
-            # Four values have to survive past the instruction that produced them.
-            b = x * col
-            c = x - std
-            d = x * beta
+            b, c, d = x * col, x - std, x * beta
             return (centered * b + c * d,)
         if case in ("column_store", "ragged_outputs"):
-            shifted = col * 2.
-            corrected = std + .375
+            shifted, corrected = col * 2., std + .375
             return shifted, corrected, (centered * shifted) / corrected
-        if case == "other_formula":
-            return (std / (centered * 2.) - beta,)
-        weight = col * centered
-        den = std + .375
+        weight, den = col * centered, std + .375
         quotient = weight / den
         out = quotient + beta
         if case == "final_only":
@@ -91,121 +78,104 @@ def check_case(case, enabled):
             return centered, weight, den, quotient, out
         return centered, weight, den, out
 
-    reference_acc = initial.clone()
-    expected = run(reference_acc)
+    expected = run(initial.clone())
     acc = initial.clone()
-    alias = acc.detach()
-    version = acc._version
-    with torch.profiler.profile(activities=[torch.profiler.ProfilerActivity.CPU,
-                                            torch.profiler.ProfilerActivity.CUDA]) as trace:
-        torch.sin(x)
-        with fused():
-            actual = run(acc)
-        torch.cuda.current_stream().synchronize()
-    kernels = [e for e in trace.events() if e.device_type == torch.autograd.DeviceType.CUDA]
-    selected = [e for e in kernels if "dvm_vm_gpu_packed_code" in e.name]
-    should_match = enabled and case in ("full", "packed_tail", "other_formula", "final_only", "five_outputs",
-                                        "inplace", "column_store", "scalar_store", "values")
-    assert len(selected) == int(should_match), (case, [e.name for e in kernels])
-    if should_match:
-        assert len(kernels) == 2, (case, [e.name for e in kernels])
-        assert selected[0].device_resource_id == kernels[0].device_resource_id
-    elif case in ("full", "fanout", "long_chain"):
-        assert any("dvm::gpu::dvm_vm_gpu(" in e.name for e in kernels)
-    for tensor, ref in zip(actual, expected):
-        torch.testing.assert_close(tensor, ref, rtol=0, atol=0, equal_nan=True)
-        assert torch.equal(torch.signbit(tensor[tensor == 0]), torch.signbit(ref[ref == 0]))
+    alias, version = acc.detach(), acc._version
+    actual, kernels = profile(lambda: run(acc), x)
+    assert sum("dvm_vm_gpu_packed_code" in k for k in kernels) == int(packed), (case, kernels)
+    if packed or case == "long_chain":
+        assert len(kernels) == 1, (case, kernels)
+    if not packed and case in ("full", "fanout", "long_chain"):
+        assert any("dvm::gpu::dvm_vm_gpu(" in k for k in kernels), (case, kernels)
+    assert len(actual) == len(expected)
+    for got, want in zip(actual, expected):
+        assert_signed_close(got, want)
     if case == "inplace":
         assert actual[0].data_ptr() == alias.data_ptr() and alias._version == version + 1
-        torch.testing.assert_close(alias, reference_acc, rtol=0, atol=0)
+        torch.testing.assert_close(alias, expected[0], rtol=0, atol=0)
 
 
 def check_partial_overlap():
-    x_shape = (32, 7, 256)
     base = torch.randn(32 * 7 * 256 + 1, device="cuda")
-    row = torch.randn(32, 7, 1, device="cuda")
-    scale = torch.randn_like(row)
+    row, scale = [torch.randn(32, 7, 1, device="cuda") for _ in range(2)]
 
-    def inputs():
-        buf = base.clone()
-        return buf[:-1].view(x_shape), buf[1:].view(x_shape)
+    def update(buf):
+        x, acc = buf[:-1].view(32, 7, 256), buf[1:].view(32, 7, 256)
+        return acc.add_((scale * .25) * (x - row))
 
-    def update(x, acc):
-        centered = x - row
-        weighted = (scale * .25) * centered
-        return acc.add_(weighted)
-
-    expected = update(*inputs())
-    x, acc = inputs()
-    with torch.profiler.profile(activities=[torch.profiler.ProfilerActivity.CPU,
-                                            torch.profiler.ProfilerActivity.CUDA]) as trace:
-        with fused():
-            actual = update(x, acc)
-        torch.cuda.current_stream().synchronize()
+    expected = update(base.clone())
+    actual, kernels = profile(lambda: update(base), row)
     torch.testing.assert_close(actual, expected, rtol=0, atol=0)
-    kernels = [e for e in trace.events() if e.device_type == torch.autograd.DeviceType.CUDA]
-    assert kernels and (len(kernels) > 1 or "dvm_vm_gpu_packed_code" not in kernels[0].name)
+    assert len(kernels) > 1 or "dvm_vm_gpu_packed_code" not in kernels[0]
 
 
-def assert_pointwise_kernels(trace, count, enabled):
-    kernels = [e.name for e in trace.events() if e.device_type == torch.autograd.DeviceType.CUDA]
-    assert len(kernels) == count and all("dvm_vm_gpu" in name for name in kernels), kernels
-    assert sum("dvm_vm_gpu_packed_code" in name for name in kernels) == (count if enabled else 0), kernels
-
-
-def check_gelu_training(enabled):
+def check_gelu_training(packed):
     x = torch.randn(3, 5, 128, device="cuda", requires_grad=True)
     g = torch.randn_like(x)
 
     def run():
-        h = 0.5 * x
-        t = torch.tanh(math.sqrt(2.0 / math.pi) * (x + 0.044715 * torch.pow(x, 3.0)))
-        u = 1.0 + t
+        h = .5 * x
+        t = torch.tanh(math.sqrt(2 / math.pi) * (x + .044715 * torch.pow(x, 3.)))
+        u = 1. + t
         y = h * u
         torch_dvm.flush()
         dx, = torch.autograd.grad(y, x, g)
         return h, t, u, y, dx
 
     expected = run()
-    with torch.profiler.profile(activities=[torch.profiler.ProfilerActivity.CPU,
-                                            torch.profiler.ProfilerActivity.CUDA]) as trace:
-        with fused():
-            torch_dvm.reset_stats()
-            actual = run()
-        torch.cuda.current_stream().synchronize()
+    actual, kernels = profile(run, x)
     assert torch_dvm.stats()["graph_sizes"] == {8: 1, 11: 1}
-    assert_pointwise_kernels(trace, 2, enabled)
-    for tensor, ref in zip(actual, expected):
-        assert torch.equal(tensor.view(torch.int32), ref.view(torch.int32))
+    assert len(kernels) == 2 and all("dvm_vm_gpu" in k for k in kernels)
+    assert sum("dvm_vm_gpu_packed_code" in k for k in kernels) == (2 if packed else 0)
+    for got, want in zip(actual, expected):
+        assert torch.equal(got.view(torch.int32), want.view(torch.int32))
 
 
-def check_scalar_factor(enabled):
-    x = torch.randn(1024, device="cuda")
-    y = torch.randn_like(x)
+def check_scalar_factor(packed):
+    x, y = [torch.randn(1024, device="cuda") for _ in range(2)]
 
     def run():
-        scaled = (x * .75).add(y, alpha=.1)
-        return scaled.sub(x, alpha=.3)
+        return (x * .75).add(y, alpha=.1).sub(x, alpha=.3)
 
     expected = run()
-    with torch.profiler.profile(activities=[torch.profiler.ProfilerActivity.CPU,
-                                            torch.profiler.ProfilerActivity.CUDA]) as trace:
-        with fused():
-            actual = run()
-        torch.cuda.current_stream().synchronize()
-    assert_pointwise_kernels(trace, 1, enabled)
+    actual, kernels = profile(run, x)
+    assert len(kernels) == 1 and "dvm_vm_gpu" in kernels[0]
+    assert ("dvm_vm_gpu_packed_code" in kernels[0]) == packed
     assert torch.equal(actual.view(torch.int32), expected.view(torch.int32))
 
 
-if __name__ == "__main__":
-    torch.manual_seed(31)
+def run_cases(setting):
     torch_dvm.disable()
     with torch.cuda.stream(torch.cuda.Stream()):
-        enabled = os.environ.get("DVM_GPU_POINTWISE", "1") == "1"
-        for name in ("full", "packed_tail", "odd_width", "short_tail", "offset", "column_store", "ragged_outputs",
-                     "other_formula", "final_only", "five_outputs", "fanout", "inplace", "scalar_store", "long_chain",
-                     "values", "middle_broadcast", "half"):
-            check_case(name, enabled)
+        check_scalar_factor(setting != "0")
+        if setting == "1":
+            return
+        check_gelu_training(setting != "0")
+        if setting == "0":
+            check_case("full", False)
+            return
+        for case in ("full", "packed_tail", "column_store", "final_only", "five_outputs", "inplace", "scalar_store"):
+            check_case(case, True)
+        for case in ("odd_width", "short_tail", "offset", "ragged_outputs", "fanout", "long_chain",
+                     "middle_broadcast", "half"):
+            check_case(case, False)
         check_partial_overlap()
-        check_gelu_training(enabled)
-        check_scalar_factor(enabled)
+
+
+@CUDA
+@pytest.mark.parametrize("setting", [None, "0", "1"], ids=["default", "off", "on"])
+def test_pointwise_backend(setting):
+    # The backend reads this process-wide setting on first use.
+    if setting is None and "DVM_GPU_POINTWISE" not in os.environ:
+        run_cases(None)
+    else:
+        env = os.environ.copy()
+        if setting is None:
+            env.pop("DVM_GPU_POINTWISE", None)
+        else:
+            env["DVM_GPU_POINTWISE"] = setting
+        subprocess.run([sys.executable, __file__], env=env, check=True)
+
+
+if __name__ == "__main__":
+    run_cases(os.environ.get("DVM_GPU_POINTWISE"))

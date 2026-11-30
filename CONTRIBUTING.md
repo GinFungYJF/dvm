@@ -40,8 +40,11 @@ Run the following commands from the repository root in an activated Python envir
 sourcing the DVM environment script so that it can locate pybind11:
 
 ```bash
-python -m pip install -r requirements.txt
+python -m pip install -r requirements.txt 'setuptools>=64' wheel 'pybind11>=2.10'
 ```
+
+`build.sh` writes final artifacts to `dist/`. Its optional build modes are mutually exclusive.
+Use `-l` for native artifacts, `-r` for the `dvm_py` wheel or `-t` for the CUDA-only `torch_dvm` wheel. [Build script](build.sh)
 
 ### Ascend NPU
 
@@ -57,10 +60,12 @@ python -c "import dvm; print(dvm.__file__)"
 DEVICE_ID=0 python examples/01_add.py
 ```
 
-[build.sh](build.sh) builds the `dvm_py` wheel into `dist/`, bundling `libdvm.so`, `_dvm_py.so` and the public
-headers. The default Ascend build also stages the native libraries and device kernels in `output/`.
-The `torch_dvm` wheel is available on CUDA.
-Pass `-l` for just these artifacts or `-r` for just the wheel. The [Makefile](Makefile) targets remain available and still copy the Python extension into `python/dvm/`.
+The default Ascend build writes the `dvm_py` wheel, native libraries and device kernels to `dist/`.
+The wheel includes `libdvm.so`, `_dvm_py.so` and the public header `dvm.h`.
+This build, `bash build.sh -l` and a plain `make` at the repository root also copy `_dvm_py.so`
+into `python/dvm/` for local imports. With `-r`, the extension is built in a separate directory and
+packaged in the wheel. [Makefile](Makefile) · [Wheel build](packages/dvm_py/setup.py)
+
 [env.sh](env.sh) adds this checkout to `PYTHONPATH`; the printed import path should point to `python/dvm/__init__.py`
 in this checkout. Rebuild after native-code changes. Select an available device with `DEVICE_ID` when running examples
 or tests. To use Clang for host compilation, run `CXX=clang++ make -j8`.
@@ -71,17 +76,24 @@ Python API, the [C++ example](examples/cc/README.md) for linking `libdvm.a`, and
 
 ### CUDA backend development
 
-The repository also provides [env_gpu.sh](env_gpu.sh) and the `DVM_ARCH=gpu` build path. For changes to that backend,
-prepare a compatible NVIDIA GPU, driver, CUDA toolkit, host compiler, and Python environment. Set `CUDA_HOME` if the
-toolkit is not found automatically. Replace `sm_70` below with the architecture supported by your GPU and toolkit:
+The native build uses the CUDA Toolkit and a compatible host compiler. The tests below require an NVIDIA GPU
+and a compatible driver. Set `CUDA_HOME` before sourcing `env_gpu.sh` to select a specific toolkit.
+The script sets `DVM_ARCH=gpu`. For a non-system
+installation, add the directory containing `libcudart.so` to `LD_LIBRARY_PATH` so Python can load the extension.
+The example covers the `lib64` and `lib` layouts and uses `sm_70` for a V100 with CUDA 12.6.
+Choose an architecture supported by both your GPU and toolkit. [CUDA environment script](env_gpu.sh)
 
 ```bash
 source env_gpu.sh
-make clean
-make -j8 DVM_ARCH=gpu CUDA_ARCH=sm_70
+export LD_LIBRARY_PATH="$CUDA_HOME/lib64:$CUDA_HOME/lib${LD_LIBRARY_PATH:+:$LD_LIBRARY_PATH}"
+CUDA_ARCH=sm_70 bash build.sh -l -j8
 python -c "import dvm; print(dvm.__file__)"
 DEVICE_ID=0 python -m pytest -v tests/ut/test_elemwise.py -m gpu
 ```
+
+To build the default multi-architecture `cu132` wheel for `torch_dvm`, use CUDA Toolkit 13.2
+(`nvcc` 13.2) and a Python environment with CUDA-enabled PyTorch where `torch.version.cuda == "13.2"`.
+Run `bash build.sh -t` in that environment. For other CUDA targets, see the [wheel installation guide](torch/README.md#installation).
 
 The two backends share build output names. Clean and rebuild when switching backends; when returning to Ascend,
 use a fresh shell or unset `DVM_ARCH` before sourcing `env.sh`. Select GPU-marked tests for CUDA validation and report

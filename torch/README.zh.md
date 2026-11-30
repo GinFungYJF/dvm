@@ -9,17 +9,31 @@
 
 ## 安装
 
-```bash
-pip install torch_dvm
-```
+在仓库根目录运行 `bash build.sh -t` 默认构建 **cu132**。每个 PyTorch、CUDA、Python ABI 和平台组合
+在 `dist/` 下生成一个多架构 wheel，内含 DVM CUDA 后端。构建时，所选 Python 环境的
+`torch.version.cuda` 和 `nvcc` 的主、次版本都须与目标一致。可以用 `PYTHON` 和 `CUDA_HOME` 选择环境。
 
-wheel 已包含 DVM CUDA 后端。要从源码构建，请在装有 CUDA 版 PyTorch 和 CUDA 工具链的环境中，
-从仓库根目录执行以下命令。
+| CUDA 目标 | wheel 中的原生 GPU 代码 | 构建命令 |
+| --- | --- | --- |
+| cu132（默认） | 跟随已安装的 PyTorch wheel。PyTorch 2.15.0 的 Linux x86_64 版包含 `sm_75`、`sm_80`、`sm_86`、`sm_90`、`sm_100`、`sm_120` | `bash build.sh -t` |
+| cu126 | V100（`sm_70`）、A100（`sm_80`）、H100/H200（`sm_90`） | `bash build.sh -t -c cu126` |
+| cu130、cu134 | A100（`sm_80`）、H100/H200（`sm_90`） | `bash build.sh -t -c cu130` 或 `bash build.sh -t -c cu134` |
+
+例如，在 CPython 3.11、`torch==2.15.0+cu132` 和 CUDA Toolkit 13.2 的 Linux x86_64 环境中运行
 
 ```bash
 bash build.sh -t
-python -m pip install dist/torch_dvm-*.whl
+python -m pip install dist/torch_dvm-2.11.0+pt2.15.0.cu132-cp311-cp311-linux_x86_64.whl
 ```
+
+cu132 从所选 Python 环境的 `torch.cuda.get_arch_list()` 读取编译目标，包括 PyTorch 列出的 PTX 目标，构建机无需配备 GPU。
+PyTorch 2.15.0 的官方 Linux x86_64 cu132 正式包只包含原生代码。表中其他 CUDA 版本还会为第一个架构编入 PTX。[PyTorch 2.15.0 官方 wheel 构建配置](https://github.com/pytorch/pytorch/blob/v2.15.0/.ci/wheel/linux/build_env_setup.py#L67-L111)
+
+安装时使用构建日志打印的 wheel 路径。安装后的版本号包含 PyTorch 和 CUDA 版本，例如 `2.11.0+pt2.15.0.cu132`。安装依赖锁定到构建时的 PyTorch 发行版本。
+这类 wheel 可通过 GitHub Releases 或接受本地版本号的包索引分发。公共 PyPI 只接受公共版本号。[Python 打包版本规范](https://packaging.python.org/en/latest/specifications/version-specifiers/#local-version-identifiers)
+
+用 `CUDA_ARCH` 指定不同的架构或传入自定义 nvcc 参数时，构建脚本会在本地版本号后追加标识。
+在已安装匹配 PyTorch 的环境中重装完整版本号相同的 wheel 时，可用 `pip install --force-reinstall --no-deps <wheel 路径>`。
 
 导入 `torch_dvm` 时会加载 PyTorch 和扩展依赖。算子覆盖由 `TORCH_DVM_FUSION`
 或 `enable()` 启用，默认使用原生 PyTorch 分派。

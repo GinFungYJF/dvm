@@ -30,8 +30,10 @@ git switch -c feat/your-change upstream/master
 以下命令均在仓库根目录、已激活的 Python 环境中执行。先安装依赖，再加载 DVM 环境脚本，以便脚本找到 pybind11：
 
 ```bash
-python -m pip install -r requirements.txt
+python -m pip install -r requirements.txt 'setuptools>=64' wheel 'pybind11>=2.10'
 ```
+
+`build.sh` 将最终产物写入 `dist/`。如需指定单个构建目标，可选 `-l`（原生产物）、`-r`（`dvm_py` wheel）或 `-t`（`torch_dvm` wheel，仅支持 CUDA），三个选项互斥。[构建脚本](build.sh)
 
 ### Ascend NPU
 
@@ -46,11 +48,11 @@ python -c "import dvm; print(dvm.__file__)"
 DEVICE_ID=0 python examples/01_add.py
 ```
 
-[build.sh](build.sh) 会将 `dvm_py` wheel 生成到 `dist/`，其中包含 `libdvm.so`、`_dvm_py.so` 和公开头文件，
-默认的 Ascend 构建还会将原生库和设备 kernel 写入 `output/`。
-`torch_dvm` wheel 仅支持 CUDA。
-使用 `-l` 可仅生成这些原生产物，使用 `-r` 可仅构建 wheel。
-[Makefile](Makefile) 目标同样保留，仍会将 Python 扩展复制到 `python/dvm/`。
+默认的 Ascend 构建将 `dvm_py` wheel、原生库和设备 kernel 写入 `dist/`。
+wheel 包含 `libdvm.so`、`_dvm_py.so` 和公开头文件 `dvm.h`。
+上述默认构建、`bash build.sh -l` 以及在仓库根目录运行 `make`，都会将 `_dvm_py.so` 复制到 `python/dvm/`，供本地导入。
+使用 `-r` 时，脚本在独立目录中构建扩展并将其打入 wheel。[Makefile](Makefile) · [wheel 构建脚本](packages/dvm_py/setup.py)
+
 [env.sh](env.sh) 将当前代码目录加入 `PYTHONPATH`；导入路径应指向本工作区的 `python/dvm/__init__.py`。
 修改原生代码后需重新编译。运行示例或测试时通过 `DEVICE_ID` 选择可用设备。
 如需使用 Clang 编译 host 代码，可执行 `CXX=clang++ make -j8`。
@@ -60,16 +62,21 @@ DEVICE_ID=0 python examples/01_add.py
 
 ### CUDA 后端开发
 
-仓库提供 [env_gpu.sh](env_gpu.sh) 和 `DVM_ARCH=gpu` 构建路径。修改该后端时，请准备兼容的 NVIDIA GPU、驱动、CUDA Toolkit、host 编译器及 Python 环境。
-如果脚本无法自动找到 Toolkit，请设置 `CUDA_HOME`。将以下 `sm_70` 替换为设备与 Toolkit 支持的目标架构：
+原生 CUDA 后端使用 CUDA Toolkit 和兼容的 host 编译器构建。下方测试需要 NVIDIA GPU 和兼容的驱动。
+如需指定 Toolkit，在加载 `env_gpu.sh` 前设置 `CUDA_HOME`。脚本会设置 `DVM_ARCH=gpu`。
+若 Toolkit 安装在非系统路径，将包含 `libcudart.so` 的目录加入 `LD_LIBRARY_PATH`，以便 Python 加载扩展。
+下面的示例兼容 `lib64` 和 `lib` 两种目录布局，并以 V100 和 CUDA 12.6 的 `sm_70` 为例。请选用 GPU 和 Toolkit 均支持的目标架构。[CUDA 环境脚本](env_gpu.sh)
 
 ```bash
 source env_gpu.sh
-make clean
-make -j8 DVM_ARCH=gpu CUDA_ARCH=sm_70
+export LD_LIBRARY_PATH="$CUDA_HOME/lib64:$CUDA_HOME/lib${LD_LIBRARY_PATH:+:$LD_LIBRARY_PATH}"
+CUDA_ARCH=sm_70 bash build.sh -l -j8
 python -c "import dvm; print(dvm.__file__)"
 DEVICE_ID=0 python -m pytest -v tests/ut/test_elemwise.py -m gpu
 ```
+
+构建 `torch_dvm` 默认的 `cu132` 多架构 wheel 时，使用 CUDA Toolkit 13.2（`nvcc` 13.2），并在所选 Python 环境中安装满足 `torch.version.cuda == "13.2"` 的 CUDA 版 PyTorch。
+在该环境中运行 `bash build.sh -t`。其他 CUDA 目标见 [wheel 安装说明](torch/README.zh.md#安装)。
 
 两个后端共用构建产物名称，切换后端时需清理并重新构建；切回 Ascend 时，使用新 Shell，或先清除 `DVM_ARCH` 再加载 `env.sh`。
 CUDA 验证请选择带 `gpu` 标记的测试，并明确记录已验证配置与不支持的用例。

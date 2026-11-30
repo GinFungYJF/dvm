@@ -88,7 +88,7 @@ python -m pip install dist/dvm_py-*.whl
 python -c "import dvm; print(dvm.__file__)"
 ```
 
-Ascend 默认构建会将 `dvm_py` wheel 写入 `dist/`。wheel 包含 `libdvm.so`、Python 扩展和公开头文件。
+Ascend 默认构建会将 `dvm_py` wheel、原生库和设备 kernel 写入 `dist/`。wheel 包含 `libdvm.so`、Python 扩展和公开头文件。
 
 使用 Clang 编译 Host 代码时，执行以下命令。
 
