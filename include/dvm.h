@@ -70,6 +70,8 @@ enum BinaryType {
   kMinimum,
   kLogicalAnd,
   kLogicalOr,
+  kBitwiseAnd,
+  kBitwiseOr,
   kBinaryTypeEnd,
 };
 
@@ -410,6 +412,21 @@ class DVM_API Kernel {
   NDObject *Cast(NDObject *input, DataType type);
 
   /**
+   * @brief Reinterpret the bits of each element as an equal-width type on C310.
+   */
+  NDObject *Bitcast(NDObject *input, DataType type);
+
+  /**
+   * @brief Shift C310 int32 elements left by a constant count in [0, 31].
+   */
+  NDObject *ShiftLeft(NDObject *input, int count);
+
+  /**
+   * @brief Apply an arithmetic right shift to C310 int32 elements by a constant count in [0, 31].
+   */
+  NDObject *ShiftRight(NDObject *input, int count);
+
+  /**
    * @brief Emit a broadcast operation.
    * @param input input operation.
    * @param shape target shape reference.
@@ -720,6 +737,10 @@ class DVM_API Kernel {
         return Binary<BinaryType::kLogicalAnd>(lhs, rhs);
       case BinaryType::kLogicalOr:
         return Binary<BinaryType::kLogicalOr>(lhs, rhs);
+      case BinaryType::kBitwiseAnd:
+        return Binary<BinaryType::kBitwiseAnd>(lhs, rhs);
+      case BinaryType::kBitwiseOr:
+        return Binary<BinaryType::kBitwiseOr>(lhs, rhs);
       default:
         return nullptr;
     }

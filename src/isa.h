@@ -225,6 +225,12 @@ enum vSimdInsnID {
   V_CUSTOM,
   V_COPY_CUBE_TILE,  // [c310]
   V_AXPY,  // [c310]
+  V_BITWISE_AND_INT32,  // [c310]
+  V_BITWISE_OR_INT32,   // [c310]
+  V_SHIFT_LEFT_INT32,   // [c310]
+  V_SHIFT_RIGHT_INT32,  // [c310]
+  V_BITWISE_ANDS_INT32,  // [c310]
+  V_BITWISE_ORS_INT32,   // [c310]
   V_NONE,
 };
 

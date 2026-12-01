@@ -29,11 +29,13 @@ namespace {
 static const BinarySOpType binary_map[kBinaryTypeEnd] = {
   kEquals, kNotEquals, kGreaters,     kGreaterEquals, kLesss,    kLessEquals,   kAdds,         kBinarySOpEnd,
   kMuls,   kDivs,      kBinarySOpEnd, kMaximums,      kMinimums, kBinarySOpEnd, kBinarySOpEnd,
+  kBitwiseAnds, kBitwiseOrs,
 };
 
 static const BinarySOpType lhs_val_binary_map[kBinaryTypeEnd] = {
   kEquals, kNotEquals, kLesss,        kLessEquals, kGreaters, kGreaterEquals, kAdds,         kBinarySOpEnd,
   kMuls,   ksDiv,      kBinarySOpEnd, kMaximums,   kMinimums, kBinarySOpEnd,  kBinarySOpEnd,
+  kBitwiseAnds, kBitwiseOrs,
 };
 template <typename T>
 struct TypeTrait {
@@ -658,7 +660,8 @@ NDObject *GetBinaryS(Kernel *kernel, T val, NDObject *input) {
     return nullptr;
   }
   if constexpr (op_type == BinaryType::kAdd || op_type == BinaryType::kMul || op_type == BinaryType::kMinimum ||
-                op_type == BinaryType::kMaximum) {
+                op_type == BinaryType::kMaximum || op_type == BinaryType::kBitwiseAnd ||
+                op_type == BinaryType::kBitwiseOr) {
     NDObject *obj;
     if constexpr (std::is_same<T, ScalarRef *>::value) {
       obj = new BinaryScalarRefOp(binary_map[op_type], input, val);
@@ -1363,6 +1366,11 @@ DEF_UNARY(UnaryType::kTrunc);
 
 template <BinaryType op_type, typename L, typename R>
 NDObject *Kernel::Binary(L lhs, R rhs) {
+  if constexpr (op_type == kBitwiseAnd || op_type == kBitwiseOr) {
+    if (g_system.Arch() != kAiCore_C310) {
+      DvmException("int32 bitwise operations currently require C310");
+    }
+  }
   if constexpr (!std::is_same<L, NDObject *>::value) {
     if (rhs->type_id_ == kBool && g_system.Arch() != kAiCore_C310) {
       return NoLossCast(this, Binary<op_type>(lhs, NoLossCast(this, rhs, kFloat16)), kBool);
@@ -1482,6 +1490,8 @@ DEF_BINARY(BinaryType::kMaximum);
 DEF_BINARY(BinaryType::kMinimum);
 DEF_BINARY(BinaryType::kLogicalAnd);
 DEF_BINARY(BinaryType::kLogicalOr);
+DEF_BINARY(BinaryType::kBitwiseAnd);
+DEF_BINARY(BinaryType::kBitwiseOr);
 
 template <typename T>
 NDObject *Kernel::Axpy(NDObject *self, NDObject *other, T alpha) {
@@ -1532,6 +1542,35 @@ NDObject *Kernel::Cast(NDObject *input, DataType type) {
   }
   return input;
 }
+
+NDObject *Kernel::Bitcast(NDObject *input, DataType type) {
+  if (g_system.Arch() != kAiCore_C310) {
+    DvmException("bitcast requires C310");
+  }
+  if (ITEM_SIZE[input->type_id_] != ITEM_SIZE[type]) {
+    DvmException("bitcast requires equal-width element types to preserve shape");
+  }
+  if (input->type_id_ == type) return input;
+  if (input->obj_id_ == kBitcast && input->lhs_->type_id_ == type) return input->lhs_;
+  auto obj = new BitcastOp(input, type);
+  kernel_->Append(obj);
+  return obj;
+}
+
+static NDObject *Shift(VKernel *kernel, NDObject *input, int count, BinarySOpType op) {
+  if (g_system.Arch() != kAiCore_C310) {
+    DvmException("shift requires C310");
+  }
+  if (count < 0 || count > 31) DvmException("shift count must be in [0, 31]");
+  if (count == 0) return input;
+  auto obj = new BinaryScalarOp(op, input, EncodeScalar(static_cast<int32_t>(count)));
+  kernel->Append(obj);
+  return obj;
+}
+
+NDObject *Kernel::ShiftLeft(NDObject *input, int count) { return Shift(kernel_, input, count, kShiftLefts); }
+
+NDObject *Kernel::ShiftRight(NDObject *input, int count) { return Shift(kernel_, input, count, kShiftRights); }
 
 NDObject *Kernel::Copy(NDObject *input) {
   auto obj = new CopyOp(input);

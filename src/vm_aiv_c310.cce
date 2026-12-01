@@ -340,9 +340,13 @@ DECLARE_BINARYS(vadds)
 DECLARE_BINARYS(vmuls)
 DECLARE_BINARYS(vmaxs)
 DECLARE_BINARYS(vmins)
+DECLARE_BINARYS(vshls)
+DECLARE_BINARYS(vshrs)
 
 DECLARE_BINARYS_EXT(vdiv)
 DECLARE_BINARYS_EXT(vsub)
+DECLARE_BINARYS_EXT(vand)
+DECLARE_BINARYS_EXT(vor)
 
 // Use the same FP32 compensation algorithm as CANN RealDiv.
 template <typename T, typename MergeMode>
@@ -2588,6 +2592,12 @@ DEF_DISP_SIMD(V_BROADCAST_S_B64, BroadcastS<int64_t>(pc, head, tile))
 DEF_DISP_SIMD(V_CAST_INT32_TO_INT64, (Cast<int64_t, int32_t>(pc, head, tile)))
 DEF_DISP_SIMD(V_CAST_FP32_TO_INT64, (Cast<int64_t, float, RoundMode::CAST_TRUNC>(pc, head, tile)))
 DEF_DISP_SIMD(V_CAST_INT64_TO_FP32, (Cast<float, int64_t, RoundMode::CAST_TRUNC>(pc, head, tile)))
+DEF_DISP_SIMD(V_BITWISE_ANDS_INT32, BINARYS_EXT(pc, vand, head, int32_t, true))
+DEF_DISP_SIMD(V_BITWISE_ORS_INT32, BINARYS_EXT(pc, vor, head, int32_t, true))
+DEF_DISP_SIMD(V_BITWISE_AND_INT32, BINARY(pc, vand, head, tile, int32_t))
+DEF_DISP_SIMD(V_BITWISE_OR_INT32, BINARY(pc, vor, head, tile, int32_t))
+DEF_DISP_SIMD(V_SHIFT_LEFT_INT32, BINARYS(pc, vshls, head, int32_t))
+DEF_DISP_SIMD(V_SHIFT_RIGHT_INT32, BINARYS(pc, vshrs, head, int32_t))
 
 DEF_DISP_LOAD(V_LOAD_VIEW_X, ViewLoadX(pc, head, tile))
 DEF_DISP_LOAD(V_LOAD_VIEW_TRANS, ViewLoadT(pc, head, tile))

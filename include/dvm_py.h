@@ -146,6 +146,13 @@ class DVM_API KernelPy {
   }
 
   py::object Cast(py::object input, DataTypePy type) { return ObjToPy(kernel_.Cast(PyToObj(input), type)); }
+  py::object Bitcast(const NDObjectPy &input, DataTypePy type) { return ObjToPy(kernel_.Bitcast(input.Get(), type)); }
+  py::object ShiftLeft(const NDObjectPy &input, int count) {
+    return ObjToPy(kernel_.ShiftLeft(input.Get(), count));
+  }
+  py::object ShiftRight(const NDObjectPy &input, int count) {
+    return ObjToPy(kernel_.ShiftRight(input.Get(), count));
+  }
   py::object Select(py::object cond, py::object lhs, py::object rhs) {
     return ObjToPy(kernel_.Select(PyToObj(cond), PyToObj(lhs), PyToObj(rhs)));
   }
@@ -332,6 +339,11 @@ static inline void RegDvmPy(const py::module &m) {
     .def("ceil", &KernelPy::Unary<UnaryOpType::kCeil>, "emit ceil")
     .def("trunc", &KernelPy::Unary<UnaryOpType::kTrunc>, "emit trunc")
     .def("cast", &KernelPy::Cast, "emit cast op")
+    .def("bitcast", &KernelPy::Bitcast, py::arg("input"), py::arg("type"), "C310 reinterpret equal-width bits without changing shape")
+    .def("bitwise_and", &KernelPy::Binary<BinaryOpType::kBitwiseAnd>, py::arg("lhs"), py::arg("rhs"), "C310 int32 bitwise AND")
+    .def("bitwise_or", &KernelPy::Binary<BinaryOpType::kBitwiseOr>, py::arg("lhs"), py::arg("rhs"), "C310 int32 bitwise OR")
+    .def("shift_left", &KernelPy::ShiftLeft, py::arg("input"), py::arg("count"), "C310 int32 left shift, constant count in [0,31]")
+    .def("shift_right", &KernelPy::ShiftRight, py::arg("input"), py::arg("count"), "C310 int32 arithmetic right shift, constant count in [0,31]")
     .def("element_any", &KernelPy::ElementAny, "emit element_any op")
     .def("equal", &KernelPy::Binary<BinaryOpType::kEqual>, "emit equal")
     .def("not_equal", &KernelPy::Binary<BinaryOpType::kNotEqual>, "emit equal")

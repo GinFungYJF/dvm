@@ -73,6 +73,7 @@ enum ObjectType {
   kExtOut,
   kCubeOp,
   kGmmOp,
+  kBitcast,
   kObjectBulk
 };
 
@@ -791,6 +792,17 @@ class CopyOp : public NDObject {
   void Dump(bool verbose, std::ostringstream &oss) override;
 };
 
+// A distinct node prevents numeric-cast folding from changing bit patterns.
+class BitcastOp : public CopyOp {
+ public:
+  BitcastOp(NDObject *input, DataType type) : CopyOp(input) {
+    type_id_ = type;
+    obj_id_ = ObjectType::kBitcast;
+  }
+  NDObject *Clone(CloneHelper &h) override;
+  void Dump(bool verbose, std::ostringstream &oss) override;
+};
+
 class ReshapeOp : public CopyOp {
  public:
   struct ChangeRange {
@@ -943,6 +955,10 @@ enum BinarySOpType {
   ksDiv,
   kMaximums,
   kMinimums,
+  kShiftLefts,
+  kShiftRights,
+  kBitwiseAnds,
+  kBitwiseOrs,
   kBinarySOpEnd,
 };
 

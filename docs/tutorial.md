@@ -441,11 +441,16 @@ DVM C++ API大部分都以Kernel类成员函数进行实现。以下API接口如
 | `NDObject *Binary<kLessEqual>([NDObject *\|Scalar] lhs,  [NDObject *\|Scalar] rhs)` | 小于等于 |
 | `NDObject *Binary<kLogicalAnd>([NDObject *\|Scalar] lhs,  [NDObject *\|Scalar] rhs)` | 逻辑与 |
 | `NDObject *Binary<kLogicalOr>([NDObject *\|Scalar] lhs,  [NDObject *\|Scalar] rhs)` | 逻辑或 |
+| `NDObject *Binary<kBitwiseAnd>([NDObject *\|Scalar] lhs,  [NDObject *\|Scalar] rhs)` | C310 int32 按位与 |
+| `NDObject *Binary<kBitwiseOr>([NDObject *\|Scalar] lhs,  [NDObject *\|Scalar] rhs)` | C310 int32 按位或 |
+| `NDObject *ShiftLeft(NDObject *input, int count)` | C310 int32 左移，移位量为 0～31 的常量 |
+| `NDObject *ShiftRight(NDObject *input, int count)` | C310 int32 算术右移，移位量为 0～31 的常量 |
 | `NDObject *Reduce<kSum>(NDObject *input, IntArrayRef *dims, bool keepdims)` | 规约求和 |
 | `NDObject *Reduce<kMax>(NDObject *input, IntArrayRef *dims, bool keepdims)` | 规约求最大值 |
 | `NDObject *Reduce<kMin>(NDObject *input, IntArrayRef *dims, bool keepdims)` | 规约求最小值 |
 | `NDObject *Select(NDObject *cond, NDObject *lhs, NDObject *rhs)` | 数值选择 |
 | `NDObject *Cast(NDObject *input, DataType type)` | 类型转换 |
+| `NDObject *Bitcast(NDObject *input, DataType type)` | C310 等宽类型按位重解释，保持形状及原始位编码 |
 | `NDObject *Broadcast(NDObject *input, IntArrayRef *shape)` | 张量广播 |
 | `NDObject *Broadcast([Scalar] val, IntArrayRef *shape, DataType type)` | 标量广播 |
 | `NDObject *Reshape(NDObject *input, IntArrayRef *shape)` | Reshape |

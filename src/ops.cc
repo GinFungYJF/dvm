@@ -61,6 +61,8 @@ static const InsnIdTable binary_id_list[] = {
   {"Minimum", {V_NONE, V_MIN_FP16, V_MIN_BF16, V_MIN, V_MIN_INT32, V_NONE}},
   {"LogicalAnd", {V_LOGICAL_AND_BOOL, V_MIN_FP16, V_MAX_BF16, V_MIN, V_MIN_INT32, V_NONE}},
   {"LogicalOr", {V_LOGICAL_OR_BOOL, V_MAX_FP16, V_MIN_BF16, V_MAX, V_MAX_INT32, V_NONE}},
+  {"BitwiseAnd", {V_NONE, V_NONE, V_NONE, V_NONE, V_BITWISE_AND_INT32, V_NONE}},
+  {"BitwiseOr", {V_NONE, V_NONE, V_NONE, V_NONE, V_BITWISE_OR_INT32, V_NONE}},
   // AxpyOp uses a private tag at kBinaryTypeEnd and encodes alpha separately.
   {"Axpy", {V_NONE, V_NONE, V_NONE, V_NONE, V_NONE, V_NONE}}};
 
@@ -77,7 +79,11 @@ static const InsnIdTable binarys_id_list[] = {
   {"Div", {V_NONE, V_DIVS_FP16, V_NONE, V_DIVS, V_NONE, V_NONE}},
   {"ScalarDiv", {V_NONE, V_SDIV_FP16, V_NONE, V_SDIV, V_NONE, V_NONE}},
   {"Maximum", {V_NONE, V_MAXS_FP16, V_MAXS_BF16, V_MAXS, V_MAXS_INT32, V_NONE}},
-  {"Minimum", {V_NONE, V_MINS_FP16, V_MINS_BF16, V_MINS, V_MINS_INT32, V_NONE}}};
+  {"Minimum", {V_NONE, V_MINS_FP16, V_MINS_BF16, V_MINS, V_MINS_INT32, V_NONE}},
+  {"ShiftLeft", {V_NONE, V_NONE, V_NONE, V_NONE, V_SHIFT_LEFT_INT32, V_NONE}},
+  {"ShiftRight", {V_NONE, V_NONE, V_NONE, V_NONE, V_SHIFT_RIGHT_INT32, V_NONE}},
+  {"BitwiseAnd", {V_NONE, V_NONE, V_NONE, V_NONE, V_BITWISE_ANDS_INT32, V_NONE}},
+  {"BitwiseOr", {V_NONE, V_NONE, V_NONE, V_NONE, V_BITWISE_ORS_INT32, V_NONE}}};
 
 static const vSimdInsnID cast_id_list[DataType::kDataTypeEnd][DataType::kDataTypeEnd] = {
   {V_NONE, V_CAST_BOOL_TO_FP16, V_NONE, V_NONE, V_NONE, V_NONE},                                           // V_BOOL
@@ -534,6 +540,7 @@ static constexpr ObjectMeta GenObjectMeta() {
     {kGenExtOut, F_NS, nullptr, nullptr, nullptr, nullptr},                                                   // ExtOut
     {kGenSimd0, 0, nullptr, nullptr, nullptr, CubeOp::ShapeProp},                                             // CubeOp
     {kGenSimd0, 0, nullptr, nullptr, nullptr, GmmOp::ShapeProp},                                              // GmmOp
+    {kGenSimd1, F_IP | F_NS | F_LR, nullptr, nullptr, nullptr},                           // Bitcast
   };
 
   ObjectMeta meta;
@@ -1797,6 +1804,10 @@ uint64_t CopyOp::Emit(VectorKernel &k) {
 NDObject *CopyOp::Clone(CloneHelper &h) { return new CopyOp(h.GetClone(lhs_)); }
 
 void CopyOp::Dump(bool verbose, std::ostringstream &oss) { oss << "Copy"; }
+
+NDObject *BitcastOp::Clone(CloneHelper &h) { return new BitcastOp(h.GetClone(lhs_), type_id_); }
+
+void BitcastOp::Dump(bool verbose, std::ostringstream &oss) { oss << "Bitcast"; }
 
 void ReshapeOp::Normalize(std::vector<NDObject *> &run_ops) {
   // update nd_/shape_
