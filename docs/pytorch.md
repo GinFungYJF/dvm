@@ -298,20 +298,64 @@ torch.npu.synchronize()
 print(out.cpu().shape)
 ```
 
-`TORCH_NPU_LAZY_FUSION`和其中的算子级配置会被C++静态对象缓存，开启、关闭或修改配置后，应启动新的Python进程，不能依赖在同一进程中修改`os.environ`来切换行为。
+`TORCH_NPU_LAZY_FUSION`和其中的算子级配置会被C++静态对象缓存。修改环境变量配置后应启动新的Python进程，不能依赖在同一进程中修改`os.environ`来切换；如果总开关已开启，可以使用下面的Python接口在进程内控制融合区域。
 
-### 4.2 哪些情况会结束当前融合
+### 4.2 按代码区域控制无图融合
+
+TorchNPU v26.2以后的版本提供`torch_npu.npu.lazy_fusion`模块，也可以通过`torch.npu.lazy_fusion`访问。以下接口以当前源码为准，使用前请确认安装的TorchNPU版本包含对应接口。环境变量是总开关，需在导入`torch`或`torch_npu`前设置`TORCH_NPU_LAZY_FUSION=True`；当总开关未开启时，Python接口不能单独开启无图融合。
+
+| 接口 | 作用 |
+| --- | --- |
+| `lazy_fusion.enabled(enabled=True)` | 在`with`代码块中临时开启融合；传入`False`时临时关闭 |
+| `lazy_fusion.disabled()` | 在`with`代码块中临时关闭融合，等价于`enabled(False)` |
+| `lazy_fusion.set_enable()` | 开启脚本侧融合开关，持续生效直到再次修改 |
+| `lazy_fusion.set_disable()` | 关闭脚本侧融合开关，持续生效直到再次修改 |
+
+例如，全局开启环境变量后，在脚本中按区域开启融合，并在其中临时排除一个算子：
+
+```bash
+export TORCH_NPU_LAZY_FUSION=True
+python eager_dvm_region.py
+```
+
+```python
+import torch
+import torch_npu
+from torch_npu.npu import lazy_fusion
+
+
+lazy_fusion.set_disable()
+x = torch.randn((1024, 1024), device="npu")
+
+with lazy_fusion.enabled():
+    x = torch.abs(x) + 1.0
+    with lazy_fusion.disabled():
+        x = torch.sqrt(x)  # 此区域不使用无图融合
+    out = x * 0.5 + 1.0
+
+# 退出外层上下文后恢复为关闭状态；显式开启供后续代码使用。
+lazy_fusion.set_enable()
+torch.npu.synchronize()
+print(out.shape)
+```
+
+上下文支持嵌套，在正常退出或异常退出时恢复进入前的脚本侧状态；即使在上下文内部调用`set_enable()`或`set_disable()`，退出时也会恢复原状态。`enabled()`的参数必须是`bool`；两个`set_*`接口不接受参数，返回`None`，不会自动恢复状态。脚本侧开关默认开启，实际融合仍受总开关、TaskQueue以及算子支持范围等条件约束。
+
+开关是进程级的，不是线程局部状态。开关状态发生变化时会Flush当前待融合图，形成融合边界，但不会等待设备执行完成。应在迭代或代码区域边界切换，切换时不要并发构建融合图。
+
+### 4.3 哪些情况会结束当前融合
 
 融合边界是Eager无图融合行为中最重要的部分：
 
 - 不支持的算子、数据类型、设备、Format、Shape或Stride会结束当前DVM融合段，并回退到原生`op_api/aclnn`；
 - `torch.npu.synchronize()`、NPU到CPU拷贝、`item()`等需要等待设备结果的操作会触发当前融合段执行；
 - Stream切换、in-place、`out=`、Reduce以及需要保护View/alias语义的场景可能结束当前融合段；
-- `matmul`、`mm`、`bmm`、`addmm`和部分BatchNorm入口会先结束旧融合段，再以自己作为新融合段的起点；MatMul结果仍可继续与后续Pointwise算子组成Mix Kernel。
+- `matmul`、`mm`、`bmm`、`addmm`和部分BatchNorm入口会先结束旧融合段，再以自己作为新融合段的起点；MatMul结果仍可继续与后续Pointwise算子组成Mix Kernel；
+- Python侧融合或dump开关的状态发生变化时，会Flush当前待融合图。
 
 这里的“回退”是逐算子、自动完成的，不要求用户维护fallback名单。一个Eager程序可以交替执行多个DVM融合段和普通aclnn算子。
 
-### 4.3 当前支持的算子
+### 4.4 当前支持的算子
 
 op-plugin在`op_plugin_functions.yaml`中用`dvm`标记可进入无图融合分发的ATen Schema。当前源码的接口范围如下，每个接口内部还会继续检查dtype、布局、Shape和可选参数，不满足条件时自动回退。
 
@@ -330,7 +374,7 @@ op-plugin在`op_plugin_functions.yaml`中用`dvm`标记可进入无图融合分�
 
 具体算子还会检查dtype、布局、Shape和可选参数，不满足条件时自动回退。精确范围以所用发行版本为准。
 
-### 4.4 确认是否发生融合
+### 4.5 确认是否发生融合
 
 Inductor使用的`TORCH_COMPILE_DEBUG`和`INDUCTOR_DVM_DEBUG_MODE`不适用于本节路径。Eager无图融合的源码调试参数附加在同一个`TORCH_NPU_LAZY_FUSION`字符串中，参数之间用空格分隔：
 
@@ -347,9 +391,51 @@ python eager_dvm_demo.py
 
 PyTorch Profiler中还可以看到`DvmFlush`和`Dvm::<op>`范围。判断实际融合内容时，以graph/kernel dump和设备侧Kernel记录为准。
 
-排查精度或执行问题时，建议在两个独立进程中运行相同输入：一个不设置`TORCH_NPU_LAZY_FUSION`，另一个设置为`True`，再比较输出。环境变量在进程内有缓存，不能在一次Python运行中可靠地先关后开。
+排查精度或执行问题时，可以在两个独立进程中分别关闭和开启环境变量，使用相同输入比较输出。支持上述Python接口的版本，也可以在已开启总开关的同一进程中分别使用`disabled()`和`enabled()`运行并比较；应保证两次的输入和模型状态相同。环境变量配置本身在进程内有缓存，修改后仍需重启进程。
 
-### 4.5 内部调试开关
+### 4.6 按代码区域dump融合算子调试信息
+
+`torch_npu.npu.lazy_fusion`还提供融合算子调试信息dump的脚本侧开关，可只记录选定代码区域或迭代中融合算子的调试信息，包括算子调用关系、DVM融合图和DAS反汇编，输出为文本文件。使用前必须在导入`torch`或`torch_npu`前，在`TORCH_NPU_LAZY_FUSION`中开启`dump_as_text`；仅调用Python接口不能覆盖环境变量中的配置。
+
+| 接口 | 作用 |
+| --- | --- |
+| `lazy_fusion.dump_enabled(enabled=True)` | 在`with`代码块中临时开启调试信息dump；传入`False`时临时关闭 |
+| `lazy_fusion.dump_disabled()` | 在`with`代码块中临时关闭调试信息dump，等价于`dump_enabled(False)` |
+| `lazy_fusion.set_dump_enable()` | 开启脚本侧dump开关，持续生效直到再次修改 |
+| `lazy_fusion.set_dump_disable()` | 关闭脚本侧dump开关，持续生效直到再次修改 |
+
+脚本侧dump开关默认开启，因此只配置环境变量时仍会记录全部融合算子的调试信息。如需只记录指定迭代，应先在模型运行前关闭脚本侧dump，再开启目标区域。例如，只记录第2次迭代（`step == 1`）：
+
+```bash
+export TORCH_NPU_LAZY_FUSION="True dump_as_text dump_dir=/tmp/dvm_lazy_dump"
+python eager_dvm_selected_dump.py
+```
+
+```python
+import torch
+import torch_npu
+from torch_npu.npu import lazy_fusion
+
+
+lazy_fusion.set_dump_disable()
+x = torch.ones((1024, 1024), device="npu")
+
+for step in range(3):
+    with lazy_fusion.dump_enabled(step == 1):
+        x = torch.sqrt(x + 1.0) * 0.5
+
+# 等待异步执行完成后，再读取dump文件。
+torch.npu.synchronize()
+print(x.shape)
+```
+
+示例在`/tmp/dvm_lazy_dump`下生成4.5节所述的graph和kernel文本；未设置`dump_dir`时，默认目录为当前工作目录下的`lazy_fusion_dump`。迭代选择由Python条件表达式完成，不需要向接口传入step编号。
+
+dump上下文支持嵌套，并在正常或异常退出时恢复进入前的脚本侧dump状态，包括在上下文内部调用`set_dump_enable()`或`set_dump_disable()`的情况。`dump_enabled()`的参数必须是`bool`；两个`set_dump_*`接口不接受参数，返回`None`，不会自动恢复状态。dump开关独立于融合开关：关闭dump不会关闭融合，也不会使不符合融合条件的算子进入融合。
+
+dump开关也是进程级的，状态变化时会Flush当前待融合图，但不会等待设备执行完成；已入队图保留各自创建时的dump状态。应在迭代或代码区域边界切换，切换时不要并发构建融合图。
+
+### 4.7 内部调试开关
 
 除`True`/`False`主开关外，当前源码还解析以下内部参数。它们适合定位问题，不建议作为业务长期配置：
 
@@ -419,7 +505,7 @@ Eager无图融合与前述路径共用DVM C++ runtime，但不经过Dynamo、FX�
 
 1. 确认变量在导入`torch`和`torch_npu`前设置，并重新启动Python进程；
 2. 确认设备属于当前DVM支持的A2、A3或A5系列；
-3. 检查算子是否在4.3节所列的接入范围内；具体dtype、布局和Shape不满足实现要求时会自动回退；
+3. 检查算子是否在4.4节所列的接入范围内；具体dtype、布局和Shape不满足实现要求时会自动回退；
 4. 用`dump_as_text`确认进入了哪些DVM算子。未进入DVM的算子会正常回退，不一定产生报错；
 5. 注意in-place、`out=`、Reduce、MatMul前边界、CPU读取和同步会缩短融合段，这是设计行为。
 
