@@ -179,10 +179,18 @@ class PointwiseBuilder {
       Index index;
       if (!GetIndex(*op->shape_ref_, *domain_, index)) return false;
       switch (index) {
-        case Index::Dense: operand.source = Source::Dense; break;
-        case Index::Row: operand.source = Source::Row; break;
-        case Index::Column: operand.source = Source::Column; break;
-        case Index::Scalar: operand.source = Source::Scalar; break;
+        case Index::Dense:
+          operand.source = Source::Dense;
+          break;
+        case Index::Row:
+          operand.source = Source::Row;
+          break;
+        case Index::Column:
+          operand.source = Source::Column;
+          break;
+        case Index::Scalar:
+          operand.source = Source::Scalar;
+          break;
       }
       operand.address = static_cast<const float *>(static_cast<NDAccess *>(op)->addr_.gm);
       return true;
@@ -250,11 +258,20 @@ class PointwiseBuilder {
             insn.negate_product = fma->NegateProduct();
             break;
           }
-          case kAdd: insn.op = Arithmetic::Add; break;
-          case kSub: insn.op = Arithmetic::Sub; break;
-          case kMul: insn.op = Arithmetic::Mul; break;
-          case kDiv: insn.op = Arithmetic::Div; break;
-          default: return false;
+          case kAdd:
+            insn.op = Arithmetic::Add;
+            break;
+          case kSub:
+            insn.op = Arithmetic::Sub;
+            break;
+          case kMul:
+            insn.op = Arithmetic::Mul;
+            break;
+          case kDiv:
+            insn.op = Arithmetic::Div;
+            break;
+          default:
+            return false;
         }
         break;
       case kBinaryS: {
@@ -262,15 +279,25 @@ class PointwiseBuilder {
         if (scalar->IsScalarRef()) return false;
         inputs[1] = Immediate(scalar->GetScalar());
         switch (scalar->GetOpType()) {
-          case kAdds: insn.op = Arithmetic::Add; break;
-          case kMuls: insn.op = Arithmetic::Mul; break;
-          case ksDiv: std::swap(inputs[0], inputs[1]); [[fallthrough]];
-          case kDivs: insn.op = Arithmetic::Div; break;
-          default: return false;
+          case kAdds:
+            insn.op = Arithmetic::Add;
+            break;
+          case kMuls:
+            insn.op = Arithmetic::Mul;
+            break;
+          case ksDiv:
+            std::swap(inputs[0], inputs[1]);
+            [[fallthrough]];
+          case kDivs:
+            insn.op = Arithmetic::Div;
+            break;
+          default:
+            return false;
         }
         break;
       }
-      default: return false;
+      default:
+        return false;
     }
     results_[program_.count++] = op;
     return true;

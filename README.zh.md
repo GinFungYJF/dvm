@@ -35,7 +35,7 @@ DVM（Device Virtual Machine）是当前业界唯一的微秒级实时 AI 算子
 当前，DVM 已应用于 [MindSpore](https://gitcode.com/mindspore/mindspore)、[TorchNPU](https://gitcode.com/Ascend/pytorch) 等多个下游 AI 框架，用于实现图模式或 Eager 模式的自动图算融合优化。
 对于大部分网络场景，都可获得较为显著的整网融合性能收益。
 
-DVM 支持 Huawei Ascend NPU 硬件，并覆盖 c220、c310 系列芯片架构；同时支持 NVIDIA GPU，支持 V100 及更新型号。
+DVM 支持 Huawei Ascend NPU 硬件，并覆盖 c220、c310 系列芯片架构；同时支持计算能力 7.0 及以上的 NVIDIA GPU，例如 V100。
 
 ---
 
@@ -88,7 +88,7 @@ python -m pip install dist/dvm_py-*.whl
 python -c "import dvm; print(dvm.__file__)"
 ```
 
-Ascend 默认构建会将 `dvm_py` wheel、原生库和设备 kernel 写入 `dist/`。wheel 包含 `libdvm.so`、Python 扩展和公开头文件。
+Ascend 默认构建将 `dvm_py` wheel 写入 `dist/`。wheel 包含 `libdvm.so`、Python 扩展和公开头文件。
 
 使用 Clang 编译 Host 代码时，执行以下命令。
 
@@ -140,6 +140,10 @@ print(z)
 和 [MatMul 后融合](examples/04_matmul_post_fusion.py)。
 
 C++ 应用需包含 DVM 头文件并链接 `libdvm.a`，具体见 [C++ 示例](examples/cc/README.md)。
+
+### 在 PyTorch 中启用算子融合
+
+在 NVIDIA GPU 上，`torch_dvm` 可自动融合 PyTorch Eager 模式下受支持的 CUDA 算子。安装与当前 PyTorch 和 CUDA 版本匹配的 wheel 后，在训练或推理脚本开头添加 `import torch_dvm`，并在启动脚本时设置 `TORCH_DVM_FUSION=True`。[安装说明与使用示例](torch/README.zh.md)
 
 在 TorchNPU 中使用图模式或 Eager 模式融合，请参考[接入指南](docs/pytorch.md)。
 

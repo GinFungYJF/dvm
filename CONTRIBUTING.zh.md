@@ -8,7 +8,7 @@ DVM 欢迎问题反馈、文档完善、测试、新算子、编译器与运行�
 ## 选择贡献方向
 
 - **报告问题：** 先搜索[已有 Issue](https://github.com/mindspore-ai/dvm/issues)，再使用[缺陷模板](https://github.com/mindspore-ai/dvm/issues/new/choose)。提供 DVM 提交版本、环境、最小复现、预期与实际行为及相关日志。
-- **改进文档或测试：** 提交范围明确的 PR。本指南的中英文版本需保持一致；接口变化时同步更新示例。
+- **改进文档或测试：** 提交范围明确的 PR。接口变化时同步更新示例。
 - **提议新特性或集成：** 较大实现开始前先提交 Feature Issue 或 RFC，说明使用场景、接口设计、支持的设备与数据类型、兼容性影响和验收标准，并邀请相关[维护者](CODEOWNERS)评审方案。
 - **优化编译或执行性能：** 说明工作负载与瓶颈，在相同硬件、Shape、数据类型和配置下，对比正确性、编译开销、执行耗时及适用的内存指标。
 
@@ -33,7 +33,15 @@ git switch -c feat/your-change upstream/master
 python -m pip install -r requirements.txt 'setuptools>=64' wheel 'pybind11>=2.10'
 ```
 
-`build.sh` 将最终产物写入 `dist/`。如需指定单个构建目标，可选 `-l`（原生产物）、`-r`（`dvm_py` wheel）或 `-t`（`torch_dvm` wheel，仅支持 CUDA），三个选项互斥。[构建脚本](build.sh)
+要单独构建库文件或某个 Python 安装包，可以给 `build.sh` 传入以下三个选项中的一个。[构建脚本](build.sh)
+
+| 选项 | 主要生成文件 | 输出目录 |
+| --- | --- | --- |
+| `-l` | DVM 静态库 `libdvm.a`、动态库 `libdvm.so` 和 Python 扩展 `_dvm_py.so`。Ascend 后端还会生成 c220 和 c310 的设备端内核文件。 | `output/` |
+| `-r` | `dvm_py` 的 Python 安装包（wheel） | `dist/` |
+| `-t` | `torch_dvm` 的 Python 安装包（wheel，仅支持 CUDA） | `dist/` |
+
+下面两个后端的本地开发示例都使用 `-l`。构建时，`make` 会将 `_dvm_py.so` 复制到 `python/dvm/`，示例和测试可以直接从当前工作区导入 `dvm`。[Makefile](Makefile)
 
 ### Ascend NPU
 
@@ -43,26 +51,24 @@ python -m pip install -r requirements.txt 'setuptools>=64' wheel 'pybind11>=2.10
 ```bash
 source /path/to/ascend-toolkit/set_env.sh
 source env.sh
-bash build.sh -b npu -j8
+bash build.sh -b npu -l -j8
 python -c "import dvm; print(dvm.__file__)"
 DEVICE_ID=0 python examples/01_add.py
 ```
 
-默认的 Ascend 构建将 `dvm_py` wheel、原生库和设备 kernel 写入 `dist/`。
-wheel 包含 `libdvm.so`、`_dvm_py.so` 和公开头文件 `dvm.h`。
-上述默认构建、`bash build.sh -l` 以及在仓库根目录运行 `make`，都会将 `_dvm_py.so` 复制到 `python/dvm/`，供本地导入。
-使用 `-r` 时，脚本在独立目录中构建扩展并将其打入 wheel。[Makefile](Makefile) · [wheel 构建脚本](packages/dvm_py/setup.py)
+如需同时生成 `dvm_py` wheel，省略上述 Ascend 命令中的 `-l`。如只需 wheel，使用 `-r` 在独立目录中构建扩展。
+wheel 写入 `dist/`，包含 `libdvm.so`、`_dvm_py.so` 和公开头文件 `dvm.h`。[wheel 构建脚本](packages/dvm_py/setup.py)
 
 [env.sh](env.sh) 将当前代码目录加入 `PYTHONPATH`；导入路径应指向本工作区的 `python/dvm/__init__.py`。
-修改原生代码后需重新编译。运行示例或测试时通过 `DEVICE_ID` 选择可用设备。
-如需使用 Clang 编译 host 代码，可执行 `CXX=clang++ make -j8`。
+修改 DVM 的 C++ 源码或设备端内核代码后，需要重新编译。运行示例或测试时通过 `DEVICE_ID` 选择可用设备。
+如需使用 Clang 编译主机端代码，可执行 `CXX=clang++ make -j8`。
 
 仿真调试见[开发技巧](docs/development.md)，Python API 见[用户手册](docs/tutorial.md)，
 链接 `libdvm.a` 见 [C++ 示例](examples/cc/README.md)，框架接入见 [TorchNPU 指南](docs/pytorch.md)。
 
 ### CUDA 后端开发
 
-原生 CUDA 后端使用 CUDA Toolkit 和兼容的 host 编译器构建。下方测试需要 NVIDIA GPU 和兼容的驱动。
+构建 DVM 的 CUDA 后端需要 CUDA Toolkit 和兼容的主机端 C++ 编译器。下方测试需要 NVIDIA GPU 和兼容的驱动。
 如需指定 Toolkit，在加载 `env_gpu.sh` 前设置 `CUDA_HOME`。脚本会设置 `DVM_ARCH=gpu`。
 若 Toolkit 安装在非系统路径，将包含 `libcudart.so` 的目录加入 `LD_LIBRARY_PATH`，以便 Python 加载扩展。
 下面的示例兼容 `lib64` 和 `lib` 两种目录布局，并以 V100 和 CUDA 12.6 的 `sm_70` 为例。请选用 GPU 和 Toolkit 均支持的目标架构。[CUDA 环境脚本](env_gpu.sh)
@@ -86,7 +92,8 @@ CUDA 验证请选择带 `gpu` 标记的测试，并明确记录已验证配置�
 - 遵循周围代码风格，C++ 格式参考仓库 [.clang-format](.clang-format)。保留许可头，新源文件添加适当的许可头。
 - 保持修改聚焦。Bug 修复补充回归用例，新算子、数据类型、Shape、编译优化和运行时行为补充相应测试。
 - 修改公开 API 时，同步维护 [C++ 接口](include/dvm.h)、[Python 绑定](src/pybind_api.cc)、[Python 类型声明](python/dvm/_dvm_py.pyi)、文档和示例。
-- 说明设备限制、数值容差、兼容性变化和新增依赖。贡献指南保持中英文同步，其他文档沿用其现有语言。
+- 说明设备限制、数值容差、兼容性变化和新增依赖。
+- 文档有中英文两个版本时，在同一次修改中同步更新两版。只有一个版本的文档沿用现有语言。
 - 检查 Markdown 格式、相对链接、锚点和示例命令；提交前执行 `git diff --check`。
 
 ## 验证修改

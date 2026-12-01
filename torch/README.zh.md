@@ -1,11 +1,12 @@
-# torch_dvm：原生 PyTorch 的无图（eager）算子融合
+# torch_dvm · PyTorch Eager 模式下的 CUDA 算子融合
 
 [English](README.md) | **简体中文**
 
-`torch_dvm` 在**不修改 PyTorch 源码、不做张量子类化**的前提下，把相邻的 eager 算子
-合并到 DVM kernel 中。可直接融合的链条使用一次 launch，归约依赖由 DVM 自动拆分执行。
-张量始终是真实的 `at::Tensor`，metadata 与 `data_ptr`
-都有效，只有内容是延迟计算的。
+`torch_dvm` 为 NVIDIA GPU 上的 PyTorch Eager 程序提供运行时算子融合。模型代码可以直接使用标准 `torch.Tensor` 和 Python 控制流。
+启用后，扩展通过 PyTorch 的 ATen 分派层将可融合的算子组成局部计算图。DVM（Device Virtual Machine）根据张量的实际形状将图编译为字节码，并在当前 CUDA 流上执行。
+
+例如，对形状相同的连续 FP32 CUDA 张量，`(a * b + c).relu()` 中的乘法、加法和 ReLU 可在一个 GPU 内核中完成，减少内核启动次数和中间结果的显存读写。
+`sum` 和 `mean` 等归约也可与上游逐元素运算融合，DVM 根据数据依赖决定是否分段执行。
 
 ## 安装
 
@@ -13,11 +14,15 @@
 在 `dist/` 下生成一个多架构 wheel，内含 DVM CUDA 后端。构建时，所选 Python 环境的
 `torch.version.cuda` 和 `nvcc` 的主、次版本都须与目标一致。可以用 `PYTHON` 和 `CUDA_HOME` 选择环境。
 
-| CUDA 目标 | wheel 中的原生 GPU 代码 | 构建命令 |
-| --- | --- | --- |
-| cu132（默认） | 跟随已安装的 PyTorch wheel。PyTorch 2.15.0 的 Linux x86_64 版包含 `sm_75`、`sm_80`、`sm_86`、`sm_90`、`sm_100`、`sm_120` | `bash build.sh -t` |
-| cu126 | V100（`sm_70`）、A100（`sm_80`）、H100/H200（`sm_90`） | `bash build.sh -t -c cu126` |
-| cu130、cu134 | A100（`sm_80`）、H100/H200（`sm_90`） | `bash build.sh -t -c cu130` 或 `bash build.sh -t -c cu134` |
+所有 CUDA 版本的 wheel 都以计算能力 7.0（`sm_70`）为下限。默认编入所选 PyTorch 列表中达到该下限的全部原生代码（`sm_*`）和 PTX（`compute_*`）目标。
+在构建环境中运行 `python -c "import torch; print(torch.cuda.get_arch_list())"` 即可查看 PyTorch 的列表。构建机可以在没有 GPU 的情况下交叉编译。
+
+| CUDA 目标 | 构建命令 |
+| --- | --- |
+| cu132（默认） | `bash build.sh -t` |
+| cu126 | `bash build.sh -t -c cu126` |
+| cu130 | `bash build.sh -t -c cu130` |
+| cu134 | `bash build.sh -t -c cu134` |
 
 例如，在 CPython 3.11、`torch==2.15.0+cu132` 和 CUDA Toolkit 13.2 的 Linux x86_64 环境中运行
 
@@ -26,35 +31,38 @@ bash build.sh -t
 python -m pip install dist/torch_dvm-2.11.0+pt2.15.0.cu132-cp311-cp311-linux_x86_64.whl
 ```
 
-cu132 从所选 Python 环境的 `torch.cuda.get_arch_list()` 读取编译目标，包括 PyTorch 列出的 PTX 目标，构建机无需配备 GPU。
-PyTorch 2.15.0 的官方 Linux x86_64 cu132 正式包只包含原生代码。表中其他 CUDA 版本还会为第一个架构编入 PTX。[PyTorch 2.15.0 官方 wheel 构建配置](https://github.com/pytorch/pytorch/blob/v2.15.0/.ci/wheel/linux/build_env_setup.py#L67-L111)
+使用上述官方 PyTorch wheel 时，`torch_dvm` 会编入 `sm_75`、`sm_80`、`sm_86`、`sm_90`、`sm_100` 和 `sm_120` 六个原生目标。[PyTorch 2.15.0 官方 wheel 构建配置](https://github.com/pytorch/pytorch/blob/v2.15.0/.ci/wheel/linux/build_env_setup.py#L67-L111)
 
 安装时使用构建日志打印的 wheel 路径。安装后的版本号包含 PyTorch 和 CUDA 版本，例如 `2.11.0+pt2.15.0.cu132`。安装依赖锁定到构建时的 PyTorch 发行版本。
-这类 wheel 可通过 GitHub Releases 或接受本地版本号的包索引分发。公共 PyPI 只接受公共版本号。[Python 打包版本规范](https://packaging.python.org/en/latest/specifications/version-specifiers/#local-version-identifiers)
 
-用 `CUDA_ARCH` 指定不同的架构或传入自定义 nvcc 参数时，构建脚本会在本地版本号后追加标识。
-在已安装匹配 PyTorch 的环境中重装完整版本号相同的 wheel 时，可用 `pip install --force-reinstall --no-deps <wheel 路径>`。
+## 使用示例
 
-导入 `torch_dvm` 时会加载 PyTorch 和扩展依赖。算子覆盖由 `TORCH_DVM_FUSION`
-或 `enable()` 启用，默认使用原生 PyTorch 分派。
+融合默认关闭。在训练或推理脚本入口导入 `torch_dvm`，启动 Python 时设置 `TORCH_DVM_FUSION=True`。扩展在首次导入时读取这个变量。
+
+将下面的 CUDA 算例保存为 `example.py`。
 
 ```python
 import torch
 import torch_dvm
 
-torch_dvm.enable()                  # 安装 CUDA 覆盖
-y = (a * b + c).relu()              # 三个算子并入一张图
-torch_dvm.flush()                   # 或由下一个不可融合算子/同步点触发
-print(torch_dvm.stats()["summary"])  # emit=3 flush=1 sizes={3op*1}
+x = torch.tensor([-2.0, 0.0, 3.0], device="cuda")
+y = (x * 2 + 1).relu()
+print(y.cpu().tolist())  # [0.0, 1.0, 7.0]
+print(torch_dvm.stats()["graph_sizes"])
 ```
 
-也可以只用环境变量，在 import 前设置：
+运行示例并启用融合。
 
 ```bash
-TORCH_DVM_FUSION="True" python train.py
-TORCH_DVM_FUSION="True level=O1 disable_ops=mul,div" python train.py
+TORCH_DVM_FUSION=True python example.py
 ```
 
+`y.cpu()` 会触发融合计算。统计结果 `{3: 1}` 表示乘法、加法和 ReLU 组成了一张包含三个算子的图。
+若希望 ReLU 使用 PyTorch 原生实现，可在同一变量中设置 `disable_ops=relu`。此时统计结果为 `{2: 1}`，乘法和加法仍在同一张图中。
+
+```bash
+TORCH_DVM_FUSION="True disable_ops=relu" python example.py
+```
 
 ## 架构
 
@@ -86,50 +94,24 @@ TORCH_DVM_FUSION="True level=O1 disable_ops=mul,div" python train.py
 `sqrt` `rsqrt` `abs` `exp` `log` `reciprocal` `sigmoid` `tanh` `clamp` `round` `floor`
 `ceil` `trunc` `sum` `mean` `native_dropout_backward` `tanh_backward`，以及 `add_` `sub_` `mul_` `div_` `relu_`。
 
-浮点 `add`、`sub`、`add_` 和 `sub_` 支持非单位 `alpha`。GPU VM 以 FP32 执行融合乘加，
-支持张量、标量及广播输入，最后将结果舍入到输出类型（FP32、FP16 或 BF16）。两个张量之间的
-`add` 和 `add_` 需要至少一个输入由当前待执行图产生才能入图。
-
-GPU 后端可以将单个调度区域内的 2 至 12 条 FP32 算术指令编码为一条 `Pointwise` 指令，
-支持加、减、乘、除、tanh 和融合乘加。后端检查内存对齐、广播方式和读写安全性，并判断
-同时存活的中间结果能否放入三个保存槽和一个前序结果槽。满足条件的 GELU 前向、反向和
-其他逐元素链共用同一套向量化执行逻辑。其余融合图使用常规 GPU VM。
-
 其余 aten 算子注册一条通用守卫：**先 flush 再转发到注册前捕获的原 kernel**。
-
-
-已知边界：
-
-- 融合输入为连续的密集 CUDA 张量，最多 10 维，与 DVM 的形状存储容量一致。
-  上述只读标量除法广播是支持的非连续输入例外。
-- `int64` 不参与算术融合（GPU VM 无 int64 算力指令）。
-- Python 标量只对浮点张量融合：`int32 / 2` 在 torch 中提升为 float32，
-  VM 无法在不改变语义的前提下表达。
-- 空输入、整数或 FP64 归约、其他输出 dtype、非连续输入以及确定性算法模式走原生归约。
-- `sum` 和 `mean` 仅在输入由当前待执行图产生时参与融合。对已物化张量的归约
-  使用原生 kernel，包括原本可以由归约开始、再连接后续算子的链。
-- `sum.out` / `mean.out` 和 `amax` / `amin` 等其余归约由通用守卫触发 flush 后执行。
-- 当前待执行图产生非空、连续的 FP32 输入时，函数式 `tanh` 自动入图，由 GPU VM 执行 CUDA `tanhf`。
-  独立调用、其他数据类型、`out=` 和原地版本走 PyTorch 原生路径。`sigmoid` 由 VM 使用 `exp` 合成。
-- 当上游梯度由当前待执行图产生时，`tanh_backward` 默认参与融合。梯度和前向保存的 `tanh` 输出
-  须为同一 GPU 上形状相同、非空、连续的 FP32 张量。GPU VM 对保存的输出 `y` 计算
-  `fma(-y, y, 1.0)`，再乘以上游梯度。独立调用和 `out=` 重载走 PyTorch 原生路径。
 
 ## 性能
 
-V100 实测采用 10 算子 elementwise 链，结果保持存活（避免死存储消除改变工作量）。
-以下数据来自归约接入之前的实现。
+以下列出目前为止几个 TorchBench 模型训练加速情况，测试使用 PyTorch `2.14.1+cu126` 和各模型的默认批大小。每个模型在同一张 Tesla V100 PCIe 32 GB 上分别运行原生 PyTorch 和启用 DVM 融合的 PyTorch。
 
-| N | eager | fused | 比值 |
-|---|---|---|---|
-| 65536 | 0.285 ms | 0.276 ms | 1.03× |
-| 1048576 | 0.286 ms | 0.231 ms | 1.24× |
-| 4194304 | 0.880 ms | 0.249 ms | 3.54× |
+| 模型 | 默认批大小 | 端到端加速比 | CUDA 内核加速比 |
+| --- | ---: | ---: | ---: |
+| `hf_Albert` | 8 | 1.095× | 1.096× |
+| `hf_GPT2` | 4 | 1.064× | 1.070× |
+| `hf_GPT2_large` | 4 | 1.057× | 1.058× |
+| `fastNLP_Bert` | 6 | 1.035× | 1.038× |
+| `hf_Reformer` | 8 | 1.031× | 1.032× |
+| `timm_nfnet` | 128 | 1.017× | 1.007× |
+| `timm_efficientdet` | 16 | 1.013× | 1.015× |
+| `BERT_pytorch` | 16 | 1.012× | 1.006× |
+| `hf_DistilBert` | 8 | 1.011× | 0.997× |
 
-kernel 数：20 个 eager launch → 1 个 `dvm_vm_gpu`。
-
-**收益随张量增大而上升**，因为 DVM GPU 后端是 VM 解释器（单 kernel 内逐条解码），
-小张量下 host 侧建图与 codegen 占主导。
 
 ## 调试
 

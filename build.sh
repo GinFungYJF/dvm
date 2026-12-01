@@ -16,7 +16,8 @@
 
 set -e
 cd "$(dirname "$0")"
-DIST_DIR="$(pwd)/dist"
+DIST_DIR="$PWD/dist"
+OUTPUT_DIR="$PWD/output"
 PYTHON=${PYTHON:-python3}
 
 usage()
@@ -32,8 +33,8 @@ Usage: bash build.sh [-d] [-a] [-j N] [-b npu|gpu] [-c VERSION] [-l | -r | -t]
   -r          Build the dvm_py wheel only
   -t          Build the torch_dvm wheel only (GPU)
 
-All final artifacts go directly to dist/. By default, GPU builds both wheels and
-NPU builds the dvm_py wheel, native libraries and device kernels.
+Wheels go to dist/. Native artifacts go to output/. By default, GPU builds both
+wheels and NPU builds the dvm_py wheel, native libraries and device kernels.
 EOF
 }
 
@@ -98,18 +99,28 @@ else
   source ./env.sh || exit 1
 fi
 
-mkdir -p "$DIST_DIR"
 # Runtime and native builds share Make and setuptools work files in the checkout.
 if [[ $mode != t ]]; then
-  exec 9<"$DIST_DIR"
+  exec 9<.
   flock 9
 fi
-stage=$(mktemp -d "$DIST_DIR/.build.XXXXXXXX")
-trap 'rm -rf -- "$stage"' EXIT
+
+# Stage beside the final files so each move is atomic.
+stages=()
+trap 'rm -rf -- "${stages[@]}"' EXIT
+if [[ $mode != l ]]; then
+  mkdir -p "$DIST_DIR"
+  wheel_stage=$(mktemp -d "$DIST_DIR/.build.XXXXXXXX")
+  stages+=("$wheel_stage")
+fi
 
 stage_libraries() {
+  local stage
   local files=(libdvm.a libdvm.so.1 _dvm_py.so)
   [[ $ARCH == npu ]] && files+=(g_vkernel_c220_bin g_vkernel_c310_bin)
+  mkdir -p "$OUTPUT_DIR"
+  stage=$(mktemp -d "$OUTPUT_DIR/.build.XXXXXXXX")
+  stages+=("$stage")
   cp "${files[@]}" "$stage/"
   ln -s libdvm.so.1 "$stage/libdvm.so"
   (cd "$stage" && sha256sum -b libdvm.a > libdvm.a.sha256)
@@ -123,7 +134,7 @@ build_wheel() {
   else
     echo "[wheel] $1"
   fi
-  "$PYTHON" -m pip wheel "./packages/$1" --no-build-isolation --no-deps --quiet --wheel-dir "$stage"
+  "$PYTHON" -m pip wheel "./packages/$1" --no-build-isolation --no-deps --quiet --wheel-dir "$wheel_stage"
 }
 
 case "$mode" in
@@ -146,10 +157,13 @@ case "$mode" in
     ;;
 esac
 
-for artifact in "$stage"/*; do
-  mv -f -- "$artifact" "$DIST_DIR/"
-  printf '%s\n' "$DIST_DIR/${artifact##*/}"
+for stage in "${stages[@]}"; do
+  dest=${stage%/*}
+  for artifact in "$stage"/*; do
+    mv -f -- "$artifact" "$dest/"
+    printf '%s\n' "$dest/${artifact##*/}"
+  done
 done
 if [[ $mode == l && $ARCH == gpu ]]; then
-  rm -f -- "$DIST_DIR"/g_vkernel_{c220,c310}_bin
+  rm -f -- "$OUTPUT_DIR"/g_vkernel_{c220,c310}_bin
 fi

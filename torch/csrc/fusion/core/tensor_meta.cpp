@@ -19,32 +19,53 @@ namespace dvm_torch {
 
 const char *FlushReasonName(FlushReason reason) {
   switch (reason) {
-    case FlushReason::kNonFusibleOp: return "NonFusibleOp";
-    case FlushReason::kStreamSwitch: return "StreamSwitch";
-    case FlushReason::kHostRead: return "HostRead";
-    case FlushReason::kWriteAlias: return "WriteAlias";
-    case FlushReason::kTensorResize: return "TensorResize";
-    case FlushReason::kEventRecord: return "EventRecord";
-    case FlushReason::kEventWait: return "EventWait";
-    case FlushReason::kMemoryPressure: return "MemoryPressure";
-    case FlushReason::kGraphTaskExit: return "GraphTaskExit";
-    case FlushReason::kGraphTooLarge: return "GraphTooLarge";
-    case FlushReason::kCaptureBegin: return "CaptureBegin";
-    case FlushReason::kProcessExit: return "ProcessExit";
-    case FlushReason::kManual: return "Manual";
-    default: return "Unknown";
+    case FlushReason::kNonFusibleOp:
+      return "NonFusibleOp";
+    case FlushReason::kStreamSwitch:
+      return "StreamSwitch";
+    case FlushReason::kHostRead:
+      return "HostRead";
+    case FlushReason::kWriteAlias:
+      return "WriteAlias";
+    case FlushReason::kTensorResize:
+      return "TensorResize";
+    case FlushReason::kEventRecord:
+      return "EventRecord";
+    case FlushReason::kEventWait:
+      return "EventWait";
+    case FlushReason::kMemoryPressure:
+      return "MemoryPressure";
+    case FlushReason::kGraphTaskExit:
+      return "GraphTaskExit";
+    case FlushReason::kGraphTooLarge:
+      return "GraphTooLarge";
+    case FlushReason::kCaptureBegin:
+      return "CaptureBegin";
+    case FlushReason::kProcessExit:
+      return "ProcessExit";
+    case FlushReason::kManual:
+      return "Manual";
+    default:
+      return "Unknown";
   }
 }
 
 dvm::DataType ToDvmDtype(at::ScalarType t) {
   switch (t) {
-    case at::kFloat: return dvm::kFloat32;
-    case at::kHalf: return dvm::kFloat16;
-    case at::kBFloat16: return dvm::kBFloat16;
-    case at::kInt: return dvm::kInt32;
-    case at::kLong: return dvm::kInt64;
-    case at::kBool: return dvm::kBool;
-    default: return dvm::kDataTypeEnd;
+    case at::kFloat:
+      return dvm::kFloat32;
+    case at::kHalf:
+      return dvm::kFloat16;
+    case at::kBFloat16:
+      return dvm::kBFloat16;
+    case at::kInt:
+      return dvm::kInt32;
+    case at::kLong:
+      return dvm::kInt64;
+    case at::kBool:
+      return dvm::kBool;
+    default:
+      return dvm::kDataTypeEnd;
   }
 }
 

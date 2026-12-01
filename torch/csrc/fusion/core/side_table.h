@@ -60,7 +60,7 @@ class SideTable {
  public:
   static c10::StorageImpl *StorageOf(const at::Tensor &t);
 
-  /** Exact match: same storage, offset 0, identical numel. */
+  /** Match the recorded storage, offset, element count, dtype and shape. */
   const TensorEntry *FindExact(const at::Tensor &t) const;
   /** Storage-only membership: used for write-alias detection. */
   bool ContainsStorage(const at::Tensor &t) const;

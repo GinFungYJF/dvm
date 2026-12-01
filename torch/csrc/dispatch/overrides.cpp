@@ -629,40 +629,20 @@ at::Tensor WrapPowTensorScalar(const at::Tensor &a, const at::Scalar &exponent) 
   return CallOriginal<at::Tensor>(kKey, a, exponent);
 }
 
-at::Tensor WrapNeg(const at::Tensor &a) {
-  static const OpKey kKey{"aten::neg", ""};
-  if (auto out = DispatchNeg(kKey, a); out.has_value()) {
-    return *out;
-  }
-  FlushForFallback(FlushReason::kNonFusibleOp);
-  return CallOriginal<at::Tensor>(kKey, a);
+template <dvm::UnaryType op>
+EmitResult DispatchUnaryOp(const OpKey &key, const at::Tensor &a) {
+  return DispatchUnary(key, op, a);
 }
 
-at::Tensor WrapRelu(const at::Tensor &a) {
-  static const OpKey kKey{"aten::relu", ""};
-  if (auto out = DispatchRelu(kKey, a); out.has_value()) {
-    return *out;
-  }
-  FlushForFallback(FlushReason::kNonFusibleOp);
-  return CallOriginal<at::Tensor>(kKey, a);
-}
+using UnaryDispatch = EmitResult (*)(const OpKey &, const at::Tensor &);
 
-at::Tensor WrapRsqrt(const at::Tensor &a) {
-  static const OpKey kKey{"aten::rsqrt", ""};
-  if (auto out = DispatchRsqrt(kKey, a); out.has_value()) {
+template <const OpKey &key, UnaryDispatch dispatch>
+at::Tensor WrapUnary(const at::Tensor &a) {
+  if (auto out = dispatch(key, a); out.has_value()) {
     return *out;
   }
   FlushForFallback(FlushReason::kNonFusibleOp);
-  return CallOriginal<at::Tensor>(kKey, a);
-}
-
-at::Tensor WrapSigmoid(const at::Tensor &a) {
-  static const OpKey kKey{"aten::sigmoid", ""};
-  if (auto out = DispatchSigmoid(kKey, a); out.has_value()) {
-    return *out;
-  }
-  FlushForFallback(FlushReason::kNonFusibleOp);
-  return CallOriginal<at::Tensor>(kKey, a);
+  return CallOriginal<at::Tensor>(key, a);
 }
 
 at::Tensor WrapClamp(const at::Tensor &a, const std::optional<at::Scalar> &min,
@@ -674,29 +654,6 @@ at::Tensor WrapClamp(const at::Tensor &a, const std::optional<at::Scalar> &min,
   FlushForFallback(FlushReason::kNonFusibleOp);
   return CallOriginal<at::Tensor>(kKey, a, min, max);
 }
-
-#define DVM_TORCH_WRAP_UNARY(fn_name, op_name, op_enum)                \
-  at::Tensor fn_name(const at::Tensor &a) {                            \
-    static const OpKey kKey{op_name, ""};                              \
-    if (auto out = DispatchUnary(kKey, op_enum, a); out.has_value()) { \
-      return *out;                                                     \
-    }                                                                  \
-    FlushForFallback(FlushReason::kNonFusibleOp);                      \
-    return CallOriginal<at::Tensor>(kKey, a);                          \
-  }
-
-DVM_TORCH_WRAP_UNARY(WrapSqrt, "aten::sqrt", dvm::kSqrt)
-DVM_TORCH_WRAP_UNARY(WrapAbs, "aten::abs", dvm::kAbs)
-DVM_TORCH_WRAP_UNARY(WrapExp, "aten::exp", dvm::kExp)
-DVM_TORCH_WRAP_UNARY(WrapTanh, "aten::tanh", dvm::kTanh)
-DVM_TORCH_WRAP_UNARY(WrapLog, "aten::log", dvm::kLog)
-DVM_TORCH_WRAP_UNARY(WrapReciprocal, "aten::reciprocal", dvm::kReciprocal)
-DVM_TORCH_WRAP_UNARY(WrapRound, "aten::round", dvm::kRound)
-DVM_TORCH_WRAP_UNARY(WrapFloor, "aten::floor", dvm::kFloor)
-DVM_TORCH_WRAP_UNARY(WrapCeil, "aten::ceil", dvm::kCeil)
-DVM_TORCH_WRAP_UNARY(WrapTrunc, "aten::trunc", dvm::kTrunc)
-
-#undef DVM_TORCH_WRAP_UNARY
 
 at::Tensor WrapSum(const at::Tensor &a, std::optional<at::ScalarType> dtype) {
   static const OpKey kKey{"aten::sum", ""};
@@ -861,6 +818,12 @@ bool RegisterWrapper(const OpKey &key, Fn fn) {
   return true;
 }
 
+#define DVM_TORCH_REGISTER_UNARY(op_name, dispatch)    \
+  do {                                                 \
+    static const OpKey kKey{op_name, ""};              \
+    RegisterWrapper(kKey, &WrapUnary<kKey, dispatch>); \
+  } while (0)
+
 void InstallFusibleWrappers() {
   RegisterWrapper(OpKey{"aten::div", "Scalar"}, &WrapDivScalar);
   RegisterWrapper(OpKey{"aten::native_dropout_backward", ""}, &WrapDropoutBackward);
@@ -879,22 +842,22 @@ void InstallFusibleWrappers() {
   RegisterWrapper(OpKey{"aten::maximum", ""}, &WrapMaximum);
   RegisterWrapper(OpKey{"aten::minimum", ""}, &WrapMinimum);
   RegisterWrapper(OpKey{"aten::pow", "Tensor_Scalar"}, &WrapPowTensorScalar);
-  RegisterWrapper(OpKey{"aten::neg", ""}, &WrapNeg);
-  RegisterWrapper(OpKey{"aten::relu", ""}, &WrapRelu);
-  RegisterWrapper(OpKey{"aten::rsqrt", ""}, &WrapRsqrt);
-  RegisterWrapper(OpKey{"aten::sigmoid", ""}, &WrapSigmoid);
-  RegisterWrapper(OpKey{"aten::tanh", ""}, &WrapTanh);
+  DVM_TORCH_REGISTER_UNARY("aten::neg", DispatchNeg);
+  DVM_TORCH_REGISTER_UNARY("aten::relu", DispatchRelu);
+  DVM_TORCH_REGISTER_UNARY("aten::rsqrt", DispatchRsqrt);
+  DVM_TORCH_REGISTER_UNARY("aten::sigmoid", DispatchSigmoid);
+  DVM_TORCH_REGISTER_UNARY("aten::tanh", DispatchUnaryOp<dvm::kTanh>);
   RegisterWrapper(OpKey{"aten::tanh_backward", ""}, &WrapTanhBackward);
   RegisterWrapper(OpKey{"aten::clamp", ""}, &WrapClamp);
-  RegisterWrapper(OpKey{"aten::sqrt", ""}, &WrapSqrt);
-  RegisterWrapper(OpKey{"aten::abs", ""}, &WrapAbs);
-  RegisterWrapper(OpKey{"aten::exp", ""}, &WrapExp);
-  RegisterWrapper(OpKey{"aten::log", ""}, &WrapLog);
-  RegisterWrapper(OpKey{"aten::reciprocal", ""}, &WrapReciprocal);
-  RegisterWrapper(OpKey{"aten::round", ""}, &WrapRound);
-  RegisterWrapper(OpKey{"aten::floor", ""}, &WrapFloor);
-  RegisterWrapper(OpKey{"aten::ceil", ""}, &WrapCeil);
-  RegisterWrapper(OpKey{"aten::trunc", ""}, &WrapTrunc);
+  DVM_TORCH_REGISTER_UNARY("aten::sqrt", DispatchUnaryOp<dvm::kSqrt>);
+  DVM_TORCH_REGISTER_UNARY("aten::abs", DispatchUnaryOp<dvm::kAbs>);
+  DVM_TORCH_REGISTER_UNARY("aten::exp", DispatchUnaryOp<dvm::kExp>);
+  DVM_TORCH_REGISTER_UNARY("aten::log", DispatchUnaryOp<dvm::kLog>);
+  DVM_TORCH_REGISTER_UNARY("aten::reciprocal", DispatchUnaryOp<dvm::kReciprocal>);
+  DVM_TORCH_REGISTER_UNARY("aten::round", DispatchUnaryOp<dvm::kRound>);
+  DVM_TORCH_REGISTER_UNARY("aten::floor", DispatchUnaryOp<dvm::kFloor>);
+  DVM_TORCH_REGISTER_UNARY("aten::ceil", DispatchUnaryOp<dvm::kCeil>);
+  DVM_TORCH_REGISTER_UNARY("aten::trunc", DispatchUnaryOp<dvm::kTrunc>);
   RegisterWrapper(OpKey{"aten::sum", ""}, &WrapSum);
   RegisterWrapper(OpKey{"aten::sum", "dim_IntList"}, &WrapSumDim);
   RegisterWrapper(OpKey{"aten::mean", ""}, &WrapMean);
@@ -907,6 +870,8 @@ void InstallFusibleWrappers() {
   RegisterWrapper(OpKey{"aten::div_", "Tensor"}, &WrapDivInplace);
   RegisterWrapper(OpKey{"aten::relu_", ""}, &WrapReluInplace);
 }
+
+#undef DVM_TORCH_REGISTER_UNARY
 
 /**
  * Register a guard on every remaining CUDA op.

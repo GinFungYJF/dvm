@@ -2398,8 +2398,8 @@ void _SplitKernel::BuildKernel(EagerVector *kernel, const EagerArea *area, WsAll
 uint64_t _SplitKernel::CodeGenVector(EagerVector *kernel, size_t reloc_size) {
 #ifdef DVM_ARCH_GPU
   // A single scheduled region can use the logical DAG order for alias and last-use checks.
-  if (ktype_ == KernelType::kEager && flags_ == KernelFlag::kUnifyWS && kernel_used_ == 1 &&
-      reloc_size == 0 && g_system.code_launch_ == System::CodeLaunchGPU && gpu::TryEmitPointwise(objects_, kernel->code_)) {
+  if (ktype_ == KernelType::kEager && flags_ == KernelFlag::kUnifyWS && kernel_used_ == 1 && reloc_size == 0 &&
+      g_system.code_launch_ == System::CodeLaunchGPU && gpu::TryEmitPointwise(objects_, kernel->code_)) {
     kernel->tile_num_ = kernel->code_.block_dim_;
     return 0;
   }
