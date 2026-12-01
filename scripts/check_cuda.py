@@ -6,6 +6,9 @@ import subprocess
 import sys
 
 
+MIN_WHEEL_SM = 70
+
+
 def requested_version(target):
     match = re.fullmatch(r"cu(\d{2})(\d+)", target) or re.fullmatch(r"(\d{2})\.(\d+)", target)
     if not match or int(match[1]) < 12:
@@ -24,21 +27,32 @@ def toolkit_version(nvcc):
     return f"{match[1]}.{match[2]}"
 
 
+def compute_capability(target):
+    match = re.fullmatch(r"(?:sm|compute)_(\d+)[a-z]?", target)
+    return int(match[1]) if match else None
+
+
 def release_arches(cuda_version, torch_wheel):
-    if torch_wheel and cuda_version == "13.2":
-        try:
-            import torch
-        except ImportError as exc:
-            sys.exit(f"Building torch_dvm requires CUDA-enabled PyTorch in {sys.executable}: {exc}")
-        if torch.version.cuda != cuda_version:
-            sys.exit(f"Requested cu132 requires PyTorch with CUDA 13.2. {sys.executable} has "
-                     f"torch {torch.__version__} with CUDA {torch.version.cuda}. "
-                     "Set PYTHON to a matching environment or select the target with build.sh -c and CUDA_HOME.")
-        arches = [target for target in torch.cuda.get_arch_list() if target.startswith("sm_")]
-        if not arches:
-            sys.exit("The installed cu132 PyTorch build reports no native CUDA architectures.")
-        return arches
-    return ["sm_70", "sm_80", "sm_90"] if cuda_version.startswith("12.") else ["sm_80", "sm_90"]
+    if not torch_wheel:
+        return ["sm_70", "sm_80", "sm_90"] if cuda_version.startswith("12.") else ["sm_80", "sm_90"]
+
+    try:
+        import torch
+    except ImportError as exc:
+        sys.exit(f"Building torch_dvm requires CUDA-enabled PyTorch in {sys.executable}: {exc}")
+    if torch.version.cuda != cuda_version:
+        sys.exit(f"Requested cu{cuda_version.replace('.', '')} requires PyTorch with CUDA {cuda_version}. "
+                 f"{sys.executable} has torch {torch.__version__} with CUDA {torch.version.cuda}. "
+                 "Set PYTHON to a matching environment or select the target with build.sh -c and CUDA_HOME.")
+    arches = []
+    for target in torch.cuda.get_arch_list():
+        number = compute_capability(target)
+        if number is not None and number >= MIN_WHEEL_SM:
+            arches.append(target)
+    if not arches:
+        sys.exit(f"The installed PyTorch build for CUDA {cuda_version} reports no CUDA targets "
+                 "with compute capability 7.0 or newer (sm_70).")
+    return arches
 
 
 def main():
@@ -51,7 +65,11 @@ def main():
                         help="print the CUDA version, wheel type and GPU targets for torch_dvm")
     output.add_argument("--native-profile", action="store_true",
                         help="print the standalone DVM targets without loading PyTorch")
+    parser.add_argument("--include-ptx", action="store_true",
+                        help="include PyTorch's PTX targets in the release wheel profile")
     args = parser.parse_args()
+    if args.include_ptx and not args.wheel_profile:
+        parser.error("--include-ptx requires --wheel-profile")
     profile = args.wheel_profile or args.native_profile
     if len(set(args.versions)) > 1:
         parser.error("conflicting -c values " + " and ".join(args.versions))
@@ -70,11 +88,18 @@ def main():
         parser.error("an nvcc executable is required")
 
     if profile:
-        defaults = release_arches(expected, args.wheel_profile)
+        targets = release_arches(expected, args.wheel_profile)
+        defaults = [target for target in targets if target.startswith("sm_")] or targets
         arches = os.environ.get("CUDA_ARCH", "").split() or defaults
+        if args.wheel_profile:
+            for target in arches:
+                number = compute_capability(target)
+                if number is not None and number < MIN_WHEEL_SM:
+                    sys.exit(f"torch_dvm requires sm_70 or newer. CUDA_ARCH includes {target}.")
         extra_flags = os.getenv("NVCC_PREPEND_FLAGS") or os.getenv("NVCC_APPEND_FLAGS")
         custom = arches != defaults or bool(extra_flags)
-        print(expected, "custom" if custom else "release", *arches)
+        codes = targets if args.include_ptx and not custom else arches
+        print(expected, "custom" if custom else "release", *codes)
 
 
 if __name__ == "__main__":

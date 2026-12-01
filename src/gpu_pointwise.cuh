@@ -43,12 +43,18 @@ struct PointwiseTemporaries {
 
   __device__ __forceinline__ PointwiseValues Read(const PointwiseOperand &operand, PointwiseIndex at) const {
     switch (operand.source) {
-      case Source::Dense: return *reinterpret_cast<const PointwiseValues *>(operand.address + at.dense);
-      case Source::Column: return *reinterpret_cast<const PointwiseValues *>(operand.address + at.column);
-      case Source::Row: return Splat(operand.address[at.row]);
-      case Source::Scalar: return Splat(*operand.address);
-      case Source::Immediate: return Splat(operand.literal);
-      case Source::Previous: return previous;
+      case Source::Dense:
+        return *reinterpret_cast<const PointwiseValues *>(operand.address + at.dense);
+      case Source::Column:
+        return *reinterpret_cast<const PointwiseValues *>(operand.address + at.column);
+      case Source::Row:
+        return Splat(operand.address[at.row]);
+      case Source::Scalar:
+        return Splat(*operand.address);
+      case Source::Immediate:
+        return Splat(operand.literal);
+      case Source::Previous:
+        return previous;
       case Source::Saved:
         // Constant indices let the compiler keep the temporaries in registers.
 #pragma unroll
@@ -106,11 +112,20 @@ __device__ __forceinline__ PointwiseValues Evaluate(const PointwiseInstruction &
 #pragma unroll
   for (uint32_t i = 0; i < kPointwiseLanes; ++i) {
     switch (insn.op) {
-      case Arithmetic::Add: a.v[i] = __fadd_rn(a.v[i], b.v[i]); break;
-      case Arithmetic::Sub: a.v[i] = __fsub_rn(a.v[i], b.v[i]); break;
-      case Arithmetic::Mul: a.v[i] = __fmul_rn(a.v[i], b.v[i]); break;
-      case Arithmetic::Div: a.v[i] = __fdiv_rn(a.v[i], b.v[i]); break;
-      default: __builtin_unreachable();
+      case Arithmetic::Add:
+        a.v[i] = __fadd_rn(a.v[i], b.v[i]);
+        break;
+      case Arithmetic::Sub:
+        a.v[i] = __fsub_rn(a.v[i], b.v[i]);
+        break;
+      case Arithmetic::Mul:
+        a.v[i] = __fmul_rn(a.v[i], b.v[i]);
+        break;
+      case Arithmetic::Div:
+        a.v[i] = __fdiv_rn(a.v[i], b.v[i]);
+        break;
+      default:
+        __builtin_unreachable();
     }
   }
   return a;

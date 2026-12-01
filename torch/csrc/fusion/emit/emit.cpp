@@ -244,26 +244,37 @@ EmitResult EmitBinary(EmitCtx &ctx, dvm::BinaryType op, const at::Tensor &a,
 
   dvm::NDObject *la = ctx.k->Read(a);
   dvm::NDObject *lb = ctx.k->Read(b);
-  dvm::NDObject *res = [&]() -> dvm::NDObject * {
-    switch (op) {
-      case dvm::kAdd:
-      case dvm::kSub:
-        return ScaledAddSub(*ctx.k, op, la, lb, *scale, ToDvmDtype(a.scalar_type()), *out_shape);
-      case dvm::kMul: return ctx.k->GetKernel().Binary<dvm::kMul>(la, lb);
-      case dvm::kDiv: return ctx.k->GetKernel().Binary<dvm::kDiv>(la, lb);
-      case dvm::kMaximum: return ctx.k->GetKernel().Binary<dvm::kMaximum>(la, lb);
-      case dvm::kMinimum: return ctx.k->GetKernel().Binary<dvm::kMinimum>(la, lb);
-      case dvm::kPow: return ctx.k->GetKernel().Binary<dvm::kPow>(la, lb);
-      default: return nullptr;
-    }
-  }();
+  auto &kernel = ctx.k->GetKernel();
+  dvm::NDObject *res;
+  switch (op) {
+    case dvm::kAdd:
+    case dvm::kSub:
+      res = ScaledAddSub(*ctx.k, op, la, lb, *scale, ToDvmDtype(a.scalar_type()), *out_shape);
+      break;
+    case dvm::kMul:
+      res = kernel.Binary<dvm::kMul>(la, lb);
+      break;
+    case dvm::kDiv:
+      res = kernel.Binary<dvm::kDiv>(la, lb);
+      break;
+    case dvm::kMaximum:
+      res = kernel.Binary<dvm::kMaximum>(la, lb);
+      break;
+    case dvm::kMinimum:
+      res = kernel.Binary<dvm::kMinimum>(la, lb);
+      break;
+    case dvm::kPow:
+      res = kernel.Binary<dvm::kPow>(la, lb);
+      break;
+    default:
+      return std::nullopt;
+  }
   if (res == nullptr) {
     return std::nullopt;
   }
 
   if ((op == dvm::kMaximum || op == dvm::kMinimum) && IsFloatDtype(a)) {
     // The VM comparison selects b when a is NaN. ATen propagates either NaN.
-    auto &kernel = ctx.k->GetKernel();
     auto nan = kernel.Binary<dvm::kNotEqual>(la, la);
     res = kernel.Select(nan, la, res);
   }
@@ -285,18 +296,31 @@ EmitResult EmitBinaryScalar(EmitCtx &ctx, dvm::BinaryType op, const at::Tensor &
   }
   const float constant = FloatOperand(b);
   dvm::NDObject *la = ctx.k->Read(a);
-  dvm::NDObject *res = [&]() -> dvm::NDObject * {
-    switch (op) {
-      case dvm::kAdd:
-      case dvm::kSub: return ScaledAddSubScalar(ctx.k->GetKernel(), op, la, constant, *scale);
-      case dvm::kMul: return ctx.k->GetKernel().Binary<dvm::kMul>(la, constant);
-      case dvm::kDiv: return DivideByScalar(ctx.k->GetKernel(), la, constant, a.scalar_type());
-      case dvm::kMaximum: return ctx.k->GetKernel().Binary<dvm::kMaximum>(la, constant);
-      case dvm::kMinimum: return ctx.k->GetKernel().Binary<dvm::kMinimum>(la, constant);
-      case dvm::kPow: return ctx.k->GetKernel().Binary<dvm::kPow>(la, constant);
-      default: return nullptr;
-    }
-  }();
+  auto &kernel = ctx.k->GetKernel();
+  dvm::NDObject *res;
+  switch (op) {
+    case dvm::kAdd:
+    case dvm::kSub:
+      res = ScaledAddSubScalar(kernel, op, la, constant, *scale);
+      break;
+    case dvm::kMul:
+      res = kernel.Binary<dvm::kMul>(la, constant);
+      break;
+    case dvm::kDiv:
+      res = DivideByScalar(kernel, la, constant, a.scalar_type());
+      break;
+    case dvm::kMaximum:
+      res = kernel.Binary<dvm::kMaximum>(la, constant);
+      break;
+    case dvm::kMinimum:
+      res = kernel.Binary<dvm::kMinimum>(la, constant);
+      break;
+    case dvm::kPow:
+      res = kernel.Binary<dvm::kPow>(la, constant);
+      break;
+    default:
+      return std::nullopt;
+  }
   if (res == nullptr) {
     return std::nullopt;
   }
@@ -400,22 +424,28 @@ EmitResult EmitBinaryScalarLhs(EmitCtx &ctx, dvm::BinaryType op, const at::Scala
   const float constant = IsAddSub(op) ? FloatOperand(a) : a.toFloat();
   const auto out_shape = b.sizes().vec();
   dvm::NDObject *lb = ctx.k->Read(b);
-  dvm::NDObject *res = [&]() -> dvm::NDObject * {
-    if (op == dvm::kAdd || op == dvm::kSub) {
-      auto &kernel = ctx.k->GetKernel();
+  auto &kernel = ctx.k->GetKernel();
+  dvm::NDObject *res;
+  switch (op) {
+    case dvm::kAdd:
+    case dvm::kSub: {
       auto *left = kernel.Broadcast(constant, dvm::Kernel::GetShape(lb), dvm::kFloat32);
-      return ScaledAddSub(*ctx.k, op, left, kernel.Cast(lb, dvm::kFloat32), *scale,
-                          ToDvmDtype(b.scalar_type()), out_shape);
+      res =
+        ScaledAddSub(*ctx.k, op, left, kernel.Cast(lb, dvm::kFloat32), *scale, ToDvmDtype(b.scalar_type()), out_shape);
+      break;
     }
-    switch (op) {
-      case dvm::kAdd: return ctx.k->GetKernel().Binary<dvm::kAdd>(constant, lb);
-      case dvm::kSub: return ctx.k->GetKernel().Binary<dvm::kSub>(constant, lb);
-      case dvm::kMul: return ctx.k->GetKernel().Binary<dvm::kMul>(constant, lb);
-      case dvm::kDiv: return ctx.k->GetKernel().Binary<dvm::kDiv>(constant, lb);
-      case dvm::kPow: return ctx.k->GetKernel().Binary<dvm::kPow>(constant, lb);
-      default: return nullptr;
-    }
-  }();
+    case dvm::kMul:
+      res = kernel.Binary<dvm::kMul>(constant, lb);
+      break;
+    case dvm::kDiv:
+      res = kernel.Binary<dvm::kDiv>(constant, lb);
+      break;
+    case dvm::kPow:
+      res = kernel.Binary<dvm::kPow>(constant, lb);
+      break;
+    default:
+      return std::nullopt;
+  }
   if (res == nullptr) {
     return std::nullopt;
   }
@@ -516,21 +546,42 @@ EmitResult EmitUnary(EmitCtx &ctx, dvm::UnaryType op, const at::Tensor &a) {
     return std::nullopt;
   }
   dvm::NDObject *la = ctx.k->Read(a);
-  dvm::NDObject *res = [&]() -> dvm::NDObject * {
-    switch (op) {
-      case dvm::kSqrt: return ctx.k->GetKernel().Unary<dvm::kSqrt>(la);
-      case dvm::kAbs: return ctx.k->GetKernel().Unary<dvm::kAbs>(la);
-      case dvm::kLog: return ctx.k->GetKernel().Unary<dvm::kLog>(la);
-      case dvm::kExp: return ctx.k->GetKernel().Unary<dvm::kExp>(la);
-      case dvm::kTanh: return ctx.k->GetKernel().Unary<dvm::kTanh>(la);
-      case dvm::kReciprocal: return ctx.k->GetKernel().Unary<dvm::kReciprocal>(la);
-      case dvm::kRound: return ctx.k->GetKernel().Unary<dvm::kRound>(la);
-      case dvm::kFloor: return ctx.k->GetKernel().Unary<dvm::kFloor>(la);
-      case dvm::kCeil: return ctx.k->GetKernel().Unary<dvm::kCeil>(la);
-      case dvm::kTrunc: return ctx.k->GetKernel().Unary<dvm::kTrunc>(la);
-      default: return nullptr;
-    }
-  }();
+  auto &kernel = ctx.k->GetKernel();
+  dvm::NDObject *res;
+  switch (op) {
+    case dvm::kSqrt:
+      res = kernel.Unary<dvm::kSqrt>(la);
+      break;
+    case dvm::kAbs:
+      res = kernel.Unary<dvm::kAbs>(la);
+      break;
+    case dvm::kLog:
+      res = kernel.Unary<dvm::kLog>(la);
+      break;
+    case dvm::kExp:
+      res = kernel.Unary<dvm::kExp>(la);
+      break;
+    case dvm::kTanh:
+      res = kernel.Unary<dvm::kTanh>(la);
+      break;
+    case dvm::kReciprocal:
+      res = kernel.Unary<dvm::kReciprocal>(la);
+      break;
+    case dvm::kRound:
+      res = kernel.Unary<dvm::kRound>(la);
+      break;
+    case dvm::kFloor:
+      res = kernel.Unary<dvm::kFloor>(la);
+      break;
+    case dvm::kCeil:
+      res = kernel.Unary<dvm::kCeil>(la);
+      break;
+    case dvm::kTrunc:
+      res = kernel.Unary<dvm::kTrunc>(la);
+      break;
+    default:
+      return std::nullopt;
+  }
   if (res == nullptr) {
     return std::nullopt;
   }
@@ -720,18 +771,28 @@ EmitResult EmitBinaryInplace(EmitCtx &ctx, dvm::BinaryType op, at::Tensor &self,
 
   dvm::NDObject *ls = ctx.k->Read(self);
   dvm::NDObject *lo = ctx.k->Read(other);
-  dvm::NDObject *res = [&]() -> dvm::NDObject * {
-    switch (op) {
-      case dvm::kAdd:
-      case dvm::kSub:
-        return ScaledAddSub(*ctx.k, op, ls, lo, *scale, ToDvmDtype(self.scalar_type()), *shape);
-      case dvm::kMul: return ctx.k->GetKernel().Binary<dvm::kMul>(ls, lo);
-      case dvm::kDiv: return ctx.k->GetKernel().Binary<dvm::kDiv>(ls, lo);
-      case dvm::kMaximum: return ctx.k->GetKernel().Binary<dvm::kMaximum>(ls, lo);
-      case dvm::kMinimum: return ctx.k->GetKernel().Binary<dvm::kMinimum>(ls, lo);
-      default: return nullptr;
-    }
-  }();
+  auto &kernel = ctx.k->GetKernel();
+  dvm::NDObject *res;
+  switch (op) {
+    case dvm::kAdd:
+    case dvm::kSub:
+      res = ScaledAddSub(*ctx.k, op, ls, lo, *scale, ToDvmDtype(self.scalar_type()), *shape);
+      break;
+    case dvm::kMul:
+      res = kernel.Binary<dvm::kMul>(ls, lo);
+      break;
+    case dvm::kDiv:
+      res = kernel.Binary<dvm::kDiv>(ls, lo);
+      break;
+    case dvm::kMaximum:
+      res = kernel.Binary<dvm::kMaximum>(ls, lo);
+      break;
+    case dvm::kMinimum:
+      res = kernel.Binary<dvm::kMinimum>(ls, lo);
+      break;
+    default:
+      return std::nullopt;
+  }
   if (res == nullptr) {
     return std::nullopt;
   }
@@ -752,15 +813,22 @@ EmitResult EmitBinaryInplaceScalar(EmitCtx &ctx, dvm::BinaryType op, at::Tensor 
   }
   const float constant = IsAddSub(op) ? FloatOperand(other) : other.toFloat();
   dvm::NDObject *ls = ctx.k->Read(self);
-  dvm::NDObject *res = [&]() -> dvm::NDObject * {
-    switch (op) {
-      case dvm::kAdd:
-      case dvm::kSub: return ScaledAddSubScalar(ctx.k->GetKernel(), op, ls, constant, *scale);
-      case dvm::kMul: return ctx.k->GetKernel().Binary<dvm::kMul>(ls, constant);
-      case dvm::kDiv: return DivideByScalar(ctx.k->GetKernel(), ls, constant, self.scalar_type());
-      default: return nullptr;
-    }
-  }();
+  auto &kernel = ctx.k->GetKernel();
+  dvm::NDObject *res;
+  switch (op) {
+    case dvm::kAdd:
+    case dvm::kSub:
+      res = ScaledAddSubScalar(kernel, op, ls, constant, *scale);
+      break;
+    case dvm::kMul:
+      res = kernel.Binary<dvm::kMul>(ls, constant);
+      break;
+    case dvm::kDiv:
+      res = DivideByScalar(kernel, ls, constant, self.scalar_type());
+      break;
+    default:
+      return std::nullopt;
+  }
   if (res == nullptr) {
     return std::nullopt;
   }

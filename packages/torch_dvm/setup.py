@@ -37,15 +37,11 @@ TORCH_CUDA = torch.version.cuda
 if CUDA_HOME is None or TORCH_CUDA is None:
     raise RuntimeError("Building torch_dvm requires CUDA-enabled PyTorch and a CUDA toolkit.")
 NVCC = os.environ.get("NVCC") or str(Path(CUDA_HOME) / "bin" / "nvcc")
-TARGET_CUDA, WHEEL_KIND, CUDA_ARCH = subprocess.check_output(
-    [sys.executable, str(ROOT / "scripts/check_cuda.py"), NVCC, "--wheel-profile"], text=True,
+_, WHEEL_KIND, TARGETS = subprocess.check_output(
+    [sys.executable, str(ROOT / "scripts/check_cuda.py"), NVCC, "--wheel-profile", "--include-ptx"], text=True,
 ).strip().split(maxsplit=2)
-if TORCH_CUDA != TARGET_CUDA:
-    raise RuntimeError(
-        f"Requested cu{TARGET_CUDA.replace('.', '')} requires PyTorch with CUDA {TARGET_CUDA}. "
-        f"{sys.executable} has torch {TORCH_VERSION} with CUDA {TORCH_CUDA}. "
-        "Set PYTHON to a matching environment or select the target with build.sh -c and CUDA_HOME."
-    )
+CUDA_ARCH = (" ".join(code for code in TARGETS.split() if code.startswith("sm_"))
+             if WHEEL_KIND == "release" else TARGETS)
 
 SOURCES = [
     "torch/csrc/bindings.cpp",
@@ -98,10 +94,10 @@ class FusionBuild(BuildExtension):
             jobs = os.environ.get("DVM_BUILD_JOBS", "8")
             make = ["make", "-f", str(ROOT / "Makefile"), f"-j{jobs}", "DVM_ARCH=gpu",
                     f"CUDA_HOME={CUDA_HOME}", f"CUDA_ARCH={CUDA_ARCH}", f"PYTHON={sys.executable}"]
-            if TARGET_CUDA == "13.2" and WHEEL_KIND == "release":
+            if WHEEL_KIND == "release":
                 # Explicit code targets keep both the native images and optional PTX in sync with PyTorch.
                 flags = [f"-gencode=arch=compute_{code.split('_', 1)[1]},code={code}"
-                         for code in torch.cuda.get_arch_list()]
+                         for code in TARGETS.split()]
                 make.append("CUDA_ARCH_FLAGS=" + " ".join(flags))
             subprocess.run([*make, "libdvm.a"], cwd=native, check=True)
             archive = str(native / "libdvm.a")

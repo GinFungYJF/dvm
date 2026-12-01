@@ -38,8 +38,8 @@ used by downstream AI frameworks including [MindSpore](https://gitcode.com/minds
 [TorchNPU](https://gitcode.com/Ascend/pytorch) for automatic operator fusion in graph and eager modes.
 For most model workloads, this fusion can deliver significant end-to-end performance gains.
 
-DVM supports Huawei Ascend NPU hardware, covering the c220 and c310 chip architectures, as well as NVIDIA GPUs.
-The GPU backend supports V100 and newer NVIDIA GPUs.
+DVM supports Huawei Ascend NPU hardware, covering the c220 and c310 chip architectures.
+It also supports NVIDIA GPUs with compute capability 7.0 or higher, such as the V100.
 
 ---
 
@@ -96,7 +96,7 @@ python -m pip install dist/dvm_py-*.whl
 python -c "import dvm; print(dvm.__file__)"
 ```
 
-The default Ascend build writes the `dvm_py` wheel, native libraries and device kernels to `dist/`. The wheel includes `libdvm.so`, the Python extension and the public headers.
+The default Ascend build writes the `dvm_py` wheel to `dist/`. The wheel includes `libdvm.so`, the Python extension and the public headers.
 
 To compile the host code with Clang, run the following command.
 
@@ -149,6 +149,12 @@ More examples cover [batch normalization](examples/02_batchnorm.py), [attention]
 and [matrix multiplication with post-fusion](examples/04_matmul_post_fusion.py).
 
 For C++ applications, include the DVM headers and link `libdvm.a` as shown in the [C++ example](examples/cc/README.md).
+
+### Enable operator fusion in PyTorch
+
+On NVIDIA GPUs, `torch_dvm` automatically fuses supported CUDA operators in PyTorch eager mode. After installing
+a wheel that matches your PyTorch and CUDA versions, add `import torch_dvm` at the start of your training or inference
+script and set `TORCH_DVM_FUSION=True` when launching it. [Installation and usage examples](torch/README.md)
 
 For graph-mode and eager-mode fusion in TorchNPU, follow the [integration guide](docs/pytorch.md).
 
