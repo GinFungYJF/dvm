@@ -270,6 +270,12 @@ class DVM_API Kernel {
   void SetNameHint(const char *name, const char *fullname);
 
   /**
+   * @brief Tile an inclusive range of normalized vector axes (axis 0 is innermost).
+   * With neither count nor factor, split into unit tiles. Outer ranges require unit tiles.
+   */
+  void SetTile(int start, int end, int64_t num = 0, int64_t factor = 0);
+
+  /**
    * @brief Emit a continuous load operation from input tensor.
    * @param addr memory address of input tensor. also can be relocated at codegen stage.
    * @param shape shape reference of input tensor.

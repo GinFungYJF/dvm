@@ -61,7 +61,6 @@ class RtKernelPy : public KernelPy {
   void SetOutput(py::object store, py::object val);
   void ClearStoreMemory(py::object store);
 
-  void Tile(int start, int end, int64_t num, int64_t factor);
   void CodeGen(py::object pass_names);
   void Run();
 

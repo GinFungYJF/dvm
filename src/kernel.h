@@ -374,13 +374,15 @@ class VKernelS : public VectorKernel {
     objects_.clear();
   }
 
+  std::vector<NDObject *> build_ops_;
+
+ protected:
+  friend class Kernel;
+
   void SetTile(int start, int end, int64_t num, int64_t factor) {
     tiles_.emplace_back(DimTile{start, end, num, factor});
   }
 
-  std::vector<NDObject *> build_ops_;
-
- protected:
   void ManualTiling();
 
   int broker_num_{-1};

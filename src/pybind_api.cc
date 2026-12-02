@@ -608,10 +608,6 @@ py::object RtKernelPy::ConvertFromBF16(py::object input) {
   return py::array(new_buf);
 }
 
-void RtKernelPy::Tile(int start, int end, int64_t num, int64_t factor) {
-  static_cast<VKernelS *>(kernel_.GetImpl())->SetTile(start, end, num, factor);
-}
-
 void RtKernelPy::CodeGen(py::object pass_names) {
   class _PassOptimizer : public pass::PassOptimizer {
    public:
@@ -1091,8 +1087,6 @@ PYBIND11_MODULE(_dvm_py, m) {
     .def("output", &RtKernelPy::Output, "get ouput array")
     .def("set_output", &RtKernelPy::SetOutput, "set ouput array")
     .def("clear_store_memory", &RtKernelPy::ClearStoreMemory, "clear store memory")
-    .def("tile", &RtKernelPy::Tile, "set tiling", py::arg("start"), py::arg("end"), py::arg("num"),
-         py::arg("factor") = 0)
     .def("codegen", &RtKernelPy::CodeGen, "generate code")
     .def("perf", &RtKernelPy::Perf, "perf test")
     .def("msprof", &RtKernelPy::Msprof, "perf test", py::arg("path"), py::arg("test_num") = 10, py::arg("metric") = "ArithmeticUtilization")

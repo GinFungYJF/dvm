@@ -1853,6 +1853,18 @@ void Kernel::SequenceAdd(KernelType type, uint32_t flags) {
   static_cast<SequenceKernel *>(kernel_)->AddStage(kernel);
 }
 
+void Kernel::SetTile(int start, int end, int64_t num, int64_t factor) {
+  EXCEPTION_IF(!kernel_ || kernel_->KType() != kVector || (kernel_->Flags() & KernelFlag::kSpeculate),
+               "tile requires a vector kernel with speculation disabled");
+  EXCEPTION_IF(start < 0 || end < start || end >= DimArray::kMaxDimSize,
+               ("tile requires 0 <= start <= end < " + std::to_string(DimArray::kMaxDimSize)).c_str());
+  EXCEPTION_IF(num < 0 || factor < 0, "tile requires num >= 0 and factor >= 0");
+  auto *vector = static_cast<VKernelS *>(kernel_);
+  EXCEPTION_IF(!vector->tiles_.empty() && start >= vector->tiles_.back().start,
+               "tile ranges must be set from outer to inner");
+  vector->SetTile(start, end, num, num == 0 && factor == 0 ? 1 : factor);
+}
+
 void Kernel::SpecNext() {
   if (!(kernel_->Flags() & KernelFlag::kPrivate1)) {
     static_cast<_SpecVector *>(kernel_)->Next();
