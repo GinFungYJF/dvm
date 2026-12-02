@@ -367,13 +367,13 @@ class _SplitKernel : public VKernel {
   NDObject *Exchange(NDObject *input, int to_aid);
   bool SpecFuse(EagerArea *area);
   void BuildKernel(EagerVector *kernel, const EagerArea *area, WsAllocator *ws_alloc);
-  uint64_t CodeGenVector(EagerVector *kernel, size_t reloc_size);
   void RelocBinds();
 
   std::vector<std::pair<EagerArea *, EagerArea *>> areas_;
   std::vector<EagerVector *> kernels_;
   int area_used_{0};
   int kernel_used_{0};
+  bool late_bind_io_{false};
   union {
     uint64_t extern_code_data_{0};
     void *extern_code_;
@@ -425,7 +425,7 @@ class SplitGraphD : public _SplitGraph {
 
 class SplitGraphS : public _SplitGraph {
  public:
-  SplitGraphS(uint32_t flags) : _SplitGraph(flags) {}
+  SplitGraphS(uint32_t flags) : _SplitGraph(flags) { late_bind_io_ = true; }
   void Normalize() override;
   void CodeGenR(const RelocEntry *relocs, size_t reloc_size, WsAllocator *ws_alloc) override;
 

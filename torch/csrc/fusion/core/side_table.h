@@ -44,7 +44,6 @@ struct TensorEntry {
   bool needs_store{false};       ///< Graph produced this value; flush must write it.
   bool has_memory_load{false};  ///< This graph contains a Load from the storage.
   int64_t offset{0};
-  int64_t numel{0};
   std::vector<int64_t> shape;
   at::ScalarType dtype{at::ScalarType::Undefined};
   void *addr{nullptr};

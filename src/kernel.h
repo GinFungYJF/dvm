@@ -180,8 +180,8 @@ class VectorKernel : public VKernel {
     return (res + 511ul) & ~511ul;  // 512B align
   }
 
-  uint32_t CompactBlockDim(uint64_t core_limit) {
 #ifdef DVM_ARCH_GPU
+  uint32_t CompactBlockDim(uint64_t core_limit) {
     if (core_limit == g_system.CoreNum()) {
       uint64_t bt = gpu::SelectBlockThread(objects_.size(), tile_num_, tile_size_, code_.shared_bytes_);
       code_.threads_ = bt & 0xffffull;
@@ -189,11 +189,17 @@ class VectorKernel : public VKernel {
     }
     uint64_t tile_num = static_cast<uint64_t>(tile_num_);
     return core_limit < tile_num ? core_limit : tile_num;
+  }
+
+  bool TryEmitPointwise();
 #else
+  uint32_t CompactBlockDim(uint64_t core_limit) {
     auto tile_per_block = (tile_num_ + core_limit - 1) / core_limit;
     return (tile_num_ + tile_per_block - 1) / tile_per_block;
-#endif
   }
+
+  bool TryEmitPointwise() { return false; }
+#endif
 
   void InOutReusePlan(const DimArray *dom = nullptr);
   template <typename T>

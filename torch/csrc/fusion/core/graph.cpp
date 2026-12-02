@@ -83,7 +83,6 @@ dvm::NDObject *GraphKernel::LoadStorage(const at::Tensor &t, TensorEntry &e) {
   e.has_memory_load = true;
   e.needs_store = false;
   e.offset = t.storage_offset();
-  e.numel = t.numel();
   e.shape = std::move(shape);
   e.dtype = t.scalar_type();
   e.addr = t.data_ptr();
@@ -132,7 +131,6 @@ void GraphKernel::RecordStore(const at::Tensor &t, dvm::NDObject *value, bool in
   e.needs_store = true;
   // Preserve earlier memory loads even when this storage now has a produced value.
   e.offset = t.storage_offset();
-  e.numel = t.numel();
   e.shape.assign(t.sizes().begin(), t.sizes().end());
   e.dtype = t.scalar_type();
   e.addr = t.data_ptr();
@@ -142,7 +140,6 @@ void GraphKernel::RecordStore(const at::Tensor &t, dvm::NDObject *value, bool in
   // many can accumulate before a flush.
   e.keep_alive = t.storage();
   pending_stores_.push_back(PendingStore{SideTable::StorageOf(t), value, inplace});
-  has_pending_ = true;
   ++emitted_ops_;
   trim_.OnEmit();
 }
@@ -160,7 +157,7 @@ bool GraphKernel::Flush(void *stream, Stats *stats) {
     // Re-entrant flush from the allocator: leave the graph alone.
     return false;
   }
-  if (!has_pending_ || pending_stores_.empty()) {
+  if (Empty()) {
     if (has_state_) {
       Reset();
     }
@@ -255,7 +252,6 @@ void GraphKernel::Reset() {
   table_.Clear();
   signature_.clear();
   has_state_ = false;
-  has_pending_ = false;
   in_flush_ = false;
   emitted_ops_ = 0;
   reduction_ops_ = 0;

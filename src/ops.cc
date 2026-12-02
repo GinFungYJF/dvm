@@ -43,7 +43,7 @@ static const InsnIdTable unary_id_list[kUnaryTypeEnd] = {
   {"Floor", {V_NONE, V_NONE, V_NONE, V_FLOOR, V_NONE, V_NONE}},
   {"Ceil", {V_NONE, V_NONE, V_NONE, V_CEIL, V_NONE, V_NONE}},
   {"Trunc", {V_NONE, V_NONE, V_NONE, V_TRUNC, V_NONE, V_NONE}},
-  {"Tanh", {V_NONE, V_NONE, V_NONE, V_GPU_TANH, V_NONE, V_NONE}}};
+  {"Tanh", {V_NONE, V_NONE, V_NONE, V_TANH, V_NONE, V_NONE}}};
 
 static const InsnIdTable binary_id_list[] = {
   // must keep consistent order with BinaryType

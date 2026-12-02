@@ -235,8 +235,7 @@ enum vSimdInsnID {
   V_HPDIVS,  // [c310]
   V_SHPDIV,  // [c310]
   V_FMA,  // [c310, gpu] FP32 fused multiply-add
-  V_GPU_POINTWISE,   // [gpu]
-  V_GPU_TANH,        // [gpu]
+  V_TANH,            // [gpu]
   V_NONE,
 };
 
@@ -560,6 +559,39 @@ struct vAxpy {
     return 3;
   }
 };
+
+namespace dvm::gpu {
+constexpr int kPointwiseMaxOps = 12;
+constexpr int kPointwiseMaxInputs = 3;
+constexpr int kPointwiseSaved = 3;
+enum class Index : uint8_t { Dense, Row, Column, Scalar };
+enum class Source : uint8_t { Dense, Row, Column, Scalar, Immediate, Previous, Saved };
+enum class Arithmetic : uint8_t { Add, Sub, Mul, Div, Tanh, Fma };
+
+struct PointwiseOperand {
+  union {
+    const float *address;
+    float literal;
+    uint32_t slot;
+  };
+  Source source;
+};
+
+struct PointwiseInstruction {
+  PointwiseOperand inputs[kPointwiseMaxInputs];
+  float *output;
+  Arithmetic op;
+  Index output_index;
+  int8_t save_slot;
+  bool negate_product;
+};
+
+struct PointwiseProgram {
+  PointwiseInstruction ops[kPointwiseMaxOps];
+  uint32_t elements, width;
+  uint8_t count, saved;
+};
+}  // namespace dvm::gpu
 
 struct vBinaryWS {
   uint64_t xd;

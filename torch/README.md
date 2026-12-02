@@ -159,6 +159,8 @@ and `torch_dvm.disable()` to restore native dispatch when finished.
 
 ## Tests
 
+Run the eager fusion tests from the repository root.
+
 ```bash
-python -m pytest tests/torch_eager_fusion -q
+python -m pytest torch/tests -q
 ```

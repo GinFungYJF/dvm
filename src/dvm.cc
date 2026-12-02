@@ -478,6 +478,29 @@ NDObject *UnaryPromotion(Kernel *kernel, NDObject *lhs) {
   return kernel->Cast(result, orig_dtype);
 }
 
+NDObject *TanhFallback(Kernel *kernel, NDObject *input) {
+  auto x = kernel->Cast(input, kFloat32);
+  auto abs_x = kernel->Unary<kAbs>(x);
+  // A nonpositive exponent keeps the ratio finite at both ends of the FP32 range.
+  auto decay = kernel->Unary<kExp>(kernel->Binary<kMul>(abs_x, -2.0f));
+  auto magnitude = kernel->Binary<kDiv>(kernel->Binary<kSub>(1.0f, decay), kernel->Binary<kAdd>(1.0f, decay));
+  auto signed_value = kernel->Select(kernel->Binary<kLess>(x, 0.0f), kernel->Binary<kMul>(magnitude, -1.0f), magnitude);
+  // Below 1/32, the cubic Taylor term avoids cancellation in 1 - exp(-2|x|).
+  auto square = kernel->Binary<kMul>(x, x);
+  auto scale = kernel->Binary<kAdd>(kernel->Binary<kMul>(square, -1.0f / 3.0f), 1.0f);
+  auto small = kernel->Binary<kMul>(x, scale);
+  auto result = kernel->Select(kernel->Binary<kLess>(abs_x, 1.0f / 32.0f), small, signed_value);
+  auto dtype = input->type_id_;
+  if (dtype == kFloat16 || dtype == kBFloat16) {
+    result = kernel->Cast(result, dtype);
+    if (g_system.Arch() == kAiCore_C220) {
+      // C220 narrowing casts can turn NaNs into zero. Forward those lanes from the original input.
+      result = kernel->Select(kernel->Binary<kEqual>(x, x), result, input);
+    }
+  }
+  return result;
+}
+
 template <ExtractPart part>
 NDObject *ExtractInt64(Kernel *kernel, NDObject *input) {
   if (input->GetObjectType() == kPack) {
@@ -1317,8 +1340,9 @@ NDObject *Kernel::MultiLoad(void *addr, IntArrayRef *shape, DataType type, const
 template <UnaryType op_type>
 NDObject *Kernel::Unary(NDObject *input) {
   if constexpr (op_type == UnaryType::kTanh) {
-    EXCEPTION_IF(g_system.Arch() != kAiCore_Gpu || !input || input->type_id_ != kFloat32,
-                 "Tanh requires a GPU FP32 operand");
+    if (g_system.Arch() != kAiCore_Gpu || input->type_id_ != kFloat32) {
+      return TanhFallback(this, input);
+    }
   }
   switch (input->type_id_) {
     case kBool:

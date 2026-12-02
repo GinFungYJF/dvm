@@ -97,7 +97,7 @@ class GraphKernel {
   /** Register an in-place update of an existing storage. */
   void WriteInplace(const at::Tensor &self, dvm::NDObject *value);
 
-  bool Empty() const { return !has_pending_; }
+  bool Empty() const { return pending_stores_.empty(); }
   size_t PendingCount() const { return pending_stores_.size(); }
   bool HasStorage(const at::Tensor &t) const { return table_.ContainsStorage(t); }
   bool IsExactPending(const at::Tensor &t) const { return table_.FindExact(t) != nullptr; }
@@ -107,7 +107,7 @@ class GraphKernel {
   }
   bool NeedFlushForInputs(at::TensorList inputs, size_t writable_prefix,
                           bool reuse_produced_writes) const {
-    return has_pending_ && table_.NeedFlushForInputs(inputs, writable_prefix, reuse_produced_writes);
+    return !Empty() && table_.NeedFlushForInputs(inputs, writable_prefix, reuse_produced_writes);
   }
   bool ShouldTrim() const {
     // EagerArea uses a 64-bit dependency mask. Each result can introduce a
@@ -143,7 +143,6 @@ class GraphKernel {
   std::unordered_map<dvm::NDObject *, BoolPredicate> bool_predicates_;
   // A failed emitter can leave loads or IR without producing a pending store.
   bool has_state_{false};
-  bool has_pending_{false};
   bool in_flush_{false};
   size_t emitted_ops_{0};
   size_t reduction_ops_{0};

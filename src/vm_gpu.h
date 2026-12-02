@@ -127,9 +127,8 @@ namespace dvm::gpu {
   X(F_RSUM_X, V_RSUM_X) \
   X(F_RSUM_Y, V_RSUM_Y) \
   X(F_ATOMICCUM, V_ATOMICCUM) \
-  X(F_POINTWISE, V_GPU_POINTWISE) \
   X(F_FMA, V_FMA) \
-  X(F_TANH, V_GPU_TANH)
+  X(F_TANH, V_TANH)
 
 enum GpuVmOpId : uint8_t {
 #define GPU_VM_ENUM_ENTRY(gpu, host) gpu,
@@ -146,6 +145,9 @@ struct VmParam {
 };
 
 constexpr uint64_t kGpuXbufReserved = 32;
+constexpr uint32_t kPointwiseThreads = 128;
+constexpr uint32_t kPointwiseLanes = 4;
+struct PointwiseProgram;
 
 struct SysConfig {
   uint64_t core_num;
@@ -155,6 +157,7 @@ struct SysConfig {
 
 int InitVM(int dev_id, SysConfig &conf);
 uint64_t SelectBlockThread(uint64_t op_num, uint64_t tile_num, uint64_t tile_size, uint32_t shared_bytes);
+int LaunchPointwise(const PointwiseProgram &program, uint32_t block_dim, void *stream);
 int LaunchVM(const VmParam &param, uint32_t block_dim, uint32_t threads, uint32_t shared_bytes, void *stream);
 }  // namespace dvm::gpu
 

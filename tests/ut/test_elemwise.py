@@ -35,6 +35,55 @@ def test_unary(type, op, func):
 
 
 @arg_mark(plat_marks=['platform_ascend910b'], level_mark='level0', card_mark='onecard', essential_mark='essential')
+@pytest.mark.gpu
+def test_tanh_fp32():
+    t = Tester('vector:dyn')
+    x = t.load([], 'float32')
+    out = t.store(t.tanh(x))
+    cutoff = np.float32(1 / 32)
+    edges = np.array([0, np.nextafter(np.float32(0), np.float32(1)), 1e-8, np.nextafter(cutoff, np.float32(0)),
+                      cutoff, np.nextafter(cutoff, np.float32(1)), np.finfo(np.float32).max, np.inf], dtype=np.float32)
+    values = np.concatenate((-edges, edges, [np.nan], np.linspace(-6, 6, 257))).astype(np.float32)
+    for data in (values, np.stack((-edges, edges))):
+        t.input(x, data)
+        t.run()
+        result = t.output(out)
+        np.testing.assert_allclose(result, np.tanh(data), rtol=2e-6, atol=0, equal_nan=True)
+        np.testing.assert_array_equal(np.signbit(result[data == 0]), np.signbit(data[data == 0]))
+    assert ('Tanh.fp32' in t.das()) == (dvm.Device.arch() == 'Gpu')
+
+
+@arg_mark(plat_marks=['platform_ascend910b'], level_mark='level0', card_mark='onecard', essential_mark='essential')
+@pytest.mark.parametrize('dtype', ['float16', 'bfloat16', 'bool', 'int32', 'int64'])
+@pytest.mark.gpu
+def test_tanh_fallback(dtype):
+    if dtype == 'int64' and dvm.Device.arch() == 'Gpu':
+        pytest.skip('GPU does not support INT64 to FP32 casts')
+    narrow_float = dtype in ('float16', 'bfloat16')
+    if narrow_float:
+        values = [-np.inf, -2, -1 / 64, -0., 0., 1 / 64, 2, np.inf, np.nan]
+    else:
+        values = [-2, -1, 0, 1, 2]
+        if dtype == 'int64':
+            values.extend([-(1 << 40), 1 << 40])
+    data = np.array(values, dtype='float32' if dtype == 'bfloat16' else dtype)
+    t = Tester(use_pass_opt=True)
+    x = t.load(data, dtype)
+    if dtype == 'bfloat16' and dvm.Device.arch() == 'AscendC220':
+        x = t.cast(x, 'float32')
+    value = t.tanh(x)
+    expected_type = x.dtype() if narrow_float else dvm.DataType.float32
+    assert value.dtype() == expected_type
+    out = t.store(t.cast(value, 'float32'))
+    t.run()
+    result = t.output(out)
+    rtol = {'float16': 5e-4, 'bfloat16': 4e-3}.get(dtype, 2e-6)
+    np.testing.assert_allclose(result, np.tanh(data.astype(np.float32)), rtol=rtol, atol=0, equal_nan=True)
+    np.testing.assert_array_equal(np.signbit(result[data == 0]), np.signbit(data[data == 0]))
+    assert 'Tanh.fp32' not in t.das()
+
+
+@arg_mark(plat_marks=['platform_ascend910b'], level_mark='level0', card_mark='onecard', essential_mark='essential')
 @pytest.mark.parametrize('type', [np.float16, np.float32])
 @pytest.mark.parametrize('op, func', [(Tester.add, np.add), (Tester.sub, np.subtract), (Tester.div, np.divide),
                                       (Tester.mul, np.multiply), (Tester.maximum, np.maximum), (Tester.minimum, np.minimum)])

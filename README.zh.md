@@ -141,11 +141,12 @@ print(z)
 
 C++ 应用需包含 DVM 头文件并链接 `libdvm.a`，具体见 [C++ 示例](examples/cc/README.md)。
 
-### 在 PyTorch 中启用算子融合
+### 在 PyTorch 中使用 DVM 融合
 
-在 NVIDIA GPU 上，`torch_dvm` 可自动融合 PyTorch Eager 模式下受支持的 CUDA 算子。安装与当前 PyTorch 和 CUDA 版本匹配的 wheel 后，在训练或推理脚本开头添加 `import torch_dvm`，并在启动脚本时设置 `TORCH_DVM_FUSION=True`。[安装说明与使用示例](torch/README.zh.md)
+在 PyTorch 中，可以通过独立的 `torch_dvm` wheel 包或 TorchNPU 集成使用 DVM 融合。
 
-在 TorchNPU 中使用图模式或 Eager 模式融合，请参考[接入指南](docs/pytorch.md)。
+- 独立 wheel 包目前仅支持 NVIDIA GPU，可在 Eager 模式下自动融合受支持的 CUDA 算子。安装与当前 PyTorch 和 CUDA 版本匹配的 wheel 后，在训练或推理脚本开头添加 `import torch_dvm`，并在启动脚本时设置 `TORCH_DVM_FUSION=True`。[安装说明与使用示例](torch/README.zh.md)
+- 在昇腾 NPU 上，TorchNPU 支持图模式和 Eager 模式的 DVM 融合。[TorchNPU 接入指南](docs/pytorch.md)
 
 ---
 
