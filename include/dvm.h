@@ -72,6 +72,7 @@ enum BinaryType {
   kLogicalOr,
   kBitwiseAnd,
   kBitwiseOr,
+  kHpDiv,
   kBinaryTypeEnd,
 };
 
@@ -727,6 +728,8 @@ class DVM_API Kernel {
         return Binary<BinaryType::kMul>(lhs, rhs);
       case BinaryType::kDiv:
         return Binary<BinaryType::kDiv>(lhs, rhs);
+      case BinaryType::kHpDiv:
+        return Binary<BinaryType::kHpDiv>(lhs, rhs);
       case BinaryType::kPow:
         return Binary<BinaryType::kPow>(lhs, rhs);
       case BinaryType::kMaximum:

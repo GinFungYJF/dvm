@@ -47,7 +47,7 @@ namespace dvm::pass {
 
 constexpr int kSameShapeMode = 2;
 
-constexpr char kVfCodegenVersion[] = "c310-vf-v23";
+constexpr char kVfCodegenVersion[] = "c310-vf-v24";
 
 using NodeSet = std::unordered_set<NDObject *>;
 
@@ -89,13 +89,13 @@ size_t CountInputOccurrences(NDObject *obj, NDObject *input) {
 }
 
 const char *UnaryIntrinsic(int op);
-const char *BinaryIntrinsic(int op, DataType type);
+const char *BinaryIntrinsic(int op);
 const char *BinaryScalarIntrinsic(int op);
 const char *CompareScalarIntrinsic(int op);
 
 bool IsSupportedUnary(const UnaryOp *op) { return *UnaryIntrinsic(op->GetOpType()) != '\0'; }
 
-bool IsSupportedBinary(const BinaryOp *op) { return *BinaryIntrinsic(op->GetOpType(), op->type_id_) != '\0'; }
+bool IsSupportedBinary(const BinaryOp *op) { return *BinaryIntrinsic(op->GetOpType()) != '\0'; }
 
 bool IsSupportedBinaryScalar(const BinaryScalarOp *op) {
   return !op->IsScalarRef() && *BinaryScalarIntrinsic(op->GetOpType()) != '\0';
@@ -497,11 +497,12 @@ constexpr std::array<VfIntrinsic, 4> kUnaryIntrinsics = {{
   {kLog, "vln"},
   {kExp, "vexp"},
 }};
-constexpr std::array<VfIntrinsic, 6> kBinaryIntrinsics = {{
+constexpr std::array<VfIntrinsic, 7> kBinaryIntrinsics = {{
   {kAdd, "vadd"},
   {kSub, "vsub"},
   {kMul, "vmul"},
   {kDiv, "vdiv"},
+  {kHpDiv, "HpDiv"},
   {kMaximum, "vmax"},
   {kMinimum, "vmin"},
 }};
@@ -513,11 +514,13 @@ constexpr std::array<VfIntrinsic, 6> kCompareIntrinsics = {{
   {kLess, "vcmp_lt"},
   {kLessEqual, "vcmp_le"},
 }};
-constexpr std::array<VfIntrinsic, 6> kBinaryScalarIntrinsics = {{
+constexpr std::array<VfIntrinsic, 8> kBinaryScalarIntrinsics = {{
   {kAdds, "vadds"},
   {kMuls, "vmuls"},
   {kDivs, "vdiv"},
   {ksDiv, "vdiv"},
+  {kHpDivs, "HpDiv"},
+  {ksHpDiv, "HpDiv"},
   {kMaximums, "vmaxs"},
   {kMinimums, "vmins"},
 }};
@@ -532,9 +535,7 @@ constexpr std::array<VfIntrinsic, 6> kCompareScalarIntrinsics = {{
 
 const char *UnaryIntrinsic(int op) { return FindIntrinsic(kUnaryIntrinsics, op); }
 
-const char *BinaryIntrinsic(int op, DataType type) {
-  return op == kDiv && type == kFloat32 ? "HpDiv" : FindIntrinsic(kBinaryIntrinsics, op);
-}
+const char *BinaryIntrinsic(int op) { return FindIntrinsic(kBinaryIntrinsics, op); }
 
 const char *CompareIntrinsic(int op) { return FindIntrinsic(kCompareIntrinsics, op); }
 
@@ -542,13 +543,15 @@ const char *BinaryScalarIntrinsic(int op) { return FindIntrinsic(kBinaryScalarIn
 
 const char *CompareScalarIntrinsic(int op) { return FindIntrinsic(kCompareScalarIntrinsics, op); }
 
-bool IsScalarDivision(int op) { return op == kDivs || op == ksDiv; }
+bool IsScalarDivision(int op) { return op == kDivs || op == ksDiv || op == kHpDivs || op == ksHpDiv; }
 
-bool HasFp32Division(const VfPartition &partition) {
+bool HasHpDiv(const VfPartition &partition) {
   return std::any_of(partition.nodes.begin(), partition.nodes.end(), [](NDObject *node) {
     return node->type_id_ == kFloat32 &&
-           ((node->GetObjectType() == kBinary && static_cast<BinaryOp *>(node)->GetOpType() == kDiv) ||
-            (node->GetObjectType() == kBinaryS && IsScalarDivision(static_cast<BinaryScalarOp *>(node)->GetOpType())));
+           ((node->GetObjectType() == kBinary && static_cast<BinaryOp *>(node)->GetOpType() == kHpDiv) ||
+            (node->GetObjectType() == kBinaryS &&
+             (static_cast<BinaryScalarOp *>(node)->GetOpType() == kHpDivs ||
+              static_cast<BinaryScalarOp *>(node)->GetOpType() == ksHpDiv)));
   });
 }
 
@@ -923,7 +926,7 @@ void VfCceInstructionEmitter::EmitUnary(const VfInstruction &instruction) const 
 
 void VfCceInstructionEmitter::EmitBinary(const VfInstruction &instruction) const {
   const auto *binary = static_cast<BinaryOp *>(instruction.node);
-  source_ << "      " << BinaryIntrinsic(binary->GetOpType(), binary->type_id_) << '('
+  source_ << "      " << BinaryIntrinsic(binary->GetOpType()) << '('
           << Value(instruction.node) << ", " << Value(instruction.inputs[0]) << ", " << Value(instruction.inputs[1])
           << ", " << program_.mask_name << ", MODE_ZEROING);\n";
 }
@@ -935,9 +938,9 @@ void VfCceInstructionEmitter::EmitBinaryScalar(size_t index, const VfInstruction
   std::string rhs;
   const char *intrinsic;
   if (IsScalarDivision(op_type)) {
-    intrinsic = BinaryIntrinsic(kDiv, binary->type_id_);
+    intrinsic = BinaryScalarIntrinsic(op_type);
     rhs = "vscalar" + std::to_string(index);
-    if (op_type == ksDiv) {
+    if (op_type == ksDiv || op_type == ksHpDiv) {
       std::swap(lhs, rhs);
     }
   } else {
@@ -1059,7 +1062,7 @@ std::string BuildVfPreamble(const std::string &registration_namespace, bool use_
 
 std::string VfCceSourceEmitter::Emit(bool include_preamble) {
   if (include_preamble) {
-    source_ << BuildVfPreamble(registration_namespace_, HasFp32Division(program_.partition));
+    source_ << BuildVfPreamble(registration_namespace_, HasHpDiv(program_.partition));
   }
   EmitEntryPoint();
   return source_.str();
@@ -1272,7 +1275,7 @@ VfFusionCompiler::FunctionMap VfFusionCompiler::CompileAndRegister(const std::ve
   const auto prefix = cache_root / registration_namespace;
   const auto cce_path = prefix.string() + ".cce";
   const auto bin_path = prefix.string() + ".o";
-  const bool use_hpdiv = std::any_of(partitions.begin(), partitions.end(), HasFp32Division);
+  const bool use_hpdiv = std::any_of(partitions.begin(), partitions.end(), HasHpDiv);
   const auto source = is_bundle ? BuildVfBundleCceSource(units, registration_namespace, use_hpdiv)
                                 : BuildVfCceSource(*units.front().partition, units.front().nspace);
   if (!WriteFile(cce_path, source)) {

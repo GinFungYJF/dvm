@@ -231,6 +231,9 @@ enum vSimdInsnID {
   V_SHIFT_RIGHT_INT32,  // [c310]
   V_BITWISE_ANDS_INT32,  // [c310]
   V_BITWISE_ORS_INT32,   // [c310]
+  V_HPDIV,  // [c310]
+  V_HPDIVS,  // [c310]
+  V_SHPDIV,  // [c310]
   V_NONE,
 };
 

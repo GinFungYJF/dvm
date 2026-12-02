@@ -815,3 +815,25 @@ def test_custom_instruction_length_boundary(output_count):
         t.store_expect(value, expect)
 
     assert t.run_check()
+
+
+@arg_mark(plat_marks=['platform_ascend910b'], level_mark='level0', card_mark='onecard', essential_mark='essential')
+@pytest.mark.skipif(dvm.Device.arch() != 'AscendC310', reason='VF Fusion only supports C310')
+@pytest.mark.parametrize('mode', [1, 2])
+def test_hpdiv_mixed(mode):
+    dvm.Kernel.set_vf_fusion(mode)
+    t = Tester()
+    t.set_passes('VfFusion')
+    a = np.full(131, 0.4794066250324249, dtype=np.float32)
+    b = np.full(131, 0.9999949932098389, dtype=np.float32)
+    x, y = t.load(a), t.load(b)
+    precise = t.store(t.abs(t.abs(t.hpdiv(x, y))))
+    ordinary = t.store(t.abs(t.abs(t.div(x, y))))
+    right = t.store(t.abs(t.abs(t.hpdiv(x, 7.0))))
+    left = t.store(t.abs(t.abs(t.hpdiv(7.0, y))))
+    t.run()
+    assert 'Custom' in t.dump() and 'Div' not in t.dump()
+    assert t.check(precise, (a.astype(np.float64) / b).astype(np.float32), eps=0)
+    assert t.check(right, (a.astype(np.float64) / 7.0).astype(np.float32), eps=0)
+    assert t.check(left, (7.0 / b.astype(np.float64)).astype(np.float32), eps=0)
+    assert np.any(t.output(precise) != t.output(ordinary))

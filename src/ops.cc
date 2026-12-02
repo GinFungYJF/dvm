@@ -63,6 +63,7 @@ static const InsnIdTable binary_id_list[] = {
   {"LogicalOr", {V_LOGICAL_OR_BOOL, V_MAX_FP16, V_MIN_BF16, V_MAX, V_MAX_INT32, V_NONE}},
   {"BitwiseAnd", {V_NONE, V_NONE, V_NONE, V_NONE, V_BITWISE_AND_INT32, V_NONE}},
   {"BitwiseOr", {V_NONE, V_NONE, V_NONE, V_NONE, V_BITWISE_OR_INT32, V_NONE}},
+  {"HpDiv", {V_NONE, V_NONE, V_NONE, V_HPDIV, V_NONE, V_NONE}},
   // AxpyOp uses a private tag at kBinaryTypeEnd and encodes alpha separately.
   {"Axpy", {V_NONE, V_NONE, V_NONE, V_NONE, V_NONE, V_NONE}}};
 
@@ -83,7 +84,9 @@ static const InsnIdTable binarys_id_list[] = {
   {"ShiftLeft", {V_NONE, V_NONE, V_NONE, V_NONE, V_SHIFT_LEFT_INT32, V_NONE}},
   {"ShiftRight", {V_NONE, V_NONE, V_NONE, V_NONE, V_SHIFT_RIGHT_INT32, V_NONE}},
   {"BitwiseAnd", {V_NONE, V_NONE, V_NONE, V_NONE, V_BITWISE_ANDS_INT32, V_NONE}},
-  {"BitwiseOr", {V_NONE, V_NONE, V_NONE, V_NONE, V_BITWISE_ORS_INT32, V_NONE}}};
+  {"BitwiseOr", {V_NONE, V_NONE, V_NONE, V_NONE, V_BITWISE_ORS_INT32, V_NONE}},
+  {"HpDiv", {V_NONE, V_NONE, V_NONE, V_HPDIVS, V_NONE, V_NONE}},
+  {"ScalarHpDiv", {V_NONE, V_NONE, V_NONE, V_SHPDIV, V_NONE, V_NONE}}};
 
 static const vSimdInsnID cast_id_list[DataType::kDataTypeEnd][DataType::kDataTypeEnd] = {
   {V_NONE, V_CAST_BOOL_TO_FP16, V_NONE, V_NONE, V_NONE, V_NONE},                                           // V_BOOL

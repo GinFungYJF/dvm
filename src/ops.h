@@ -959,6 +959,8 @@ enum BinarySOpType {
   kShiftRights,
   kBitwiseAnds,
   kBitwiseOrs,
+  kHpDivs,
+  ksHpDiv,
   kBinarySOpEnd,
 };
 

@@ -29,13 +29,13 @@ namespace {
 static const BinarySOpType binary_map[kBinaryTypeEnd] = {
   kEquals, kNotEquals, kGreaters,     kGreaterEquals, kLesss,    kLessEquals,   kAdds,         kBinarySOpEnd,
   kMuls,   kDivs,      kBinarySOpEnd, kMaximums,      kMinimums, kBinarySOpEnd, kBinarySOpEnd,
-  kBitwiseAnds, kBitwiseOrs,
+  kBitwiseAnds, kBitwiseOrs, kHpDivs,
 };
 
 static const BinarySOpType lhs_val_binary_map[kBinaryTypeEnd] = {
   kEquals, kNotEquals, kLesss,        kLessEquals, kGreaters, kGreaterEquals, kAdds,         kBinarySOpEnd,
   kMuls,   ksDiv,      kBinarySOpEnd, kMaximums,   kMinimums, kBinarySOpEnd,  kBinarySOpEnd,
-  kBitwiseAnds, kBitwiseOrs,
+  kBitwiseAnds, kBitwiseOrs, ksHpDiv,
 };
 template <typename T>
 struct TypeTrait {
@@ -590,10 +590,10 @@ class DivScalarRefOp : public BinaryScalarOp {
   DivScalarRefOp(int op_type, NDObject *input, ScalarRef *scalar)
       : BinaryScalarOp(op_type, input, 0), scalar_ref_(scalar) {
     ASSERT(input->type_id_ == kFloat32);
-    ASSERT(op_type == kDivs || op_type == ksDiv);
+    ASSERT(op_type == kDivs || op_type == ksDiv || op_type == kHpDivs || op_type == ksHpDiv);
   }
 
-  uint64_t Emit(VectorKernel &) override {
+  uint64_t Emit(VectorKernel &k) override {
     const auto scalar_type = scalar_ref_->type;
     if (scalar_type == kFloat16) {
       scalar_ = EncodeScalar(static_cast<float>(Float16(scalar_ref_->f16)));
@@ -601,6 +601,9 @@ class DivScalarRefOp : public BinaryScalarOp {
       scalar_ = EncodeScalar(static_cast<float>(BFloat16(scalar_ref_->f16)));
     } else {
       scalar_ = EncodeScalarRef(scalar_ref_, kFloat32);
+    }
+    if (op_type_ == kHpDivs || op_type_ == ksHpDiv) {
+      return BinaryScalarOp::Emit(k);
     }
     vBinaryS op;
     op.xn = lhs_->xbuf_;
@@ -624,12 +627,12 @@ class DivScalarRefOp : public BinaryScalarOp {
   ScalarRef *scalar_ref_;
 };
 
-template <typename T, bool rhs_val>
+template <BinaryType op_type, typename T, bool rhs_val>
 NDObject *DivScalar(Kernel *kernel, T val, NDObject *input) {
-  if constexpr (rhs_val && !std::is_integral<T>::value && !std::is_same<T, ScalarRef *>::value) {
+  if constexpr (op_type == kDiv && rhs_val && !std::is_integral<T>::value && !std::is_same<T, ScalarRef *>::value) {
     return kernel->Binary<BinaryType::kMul>(input, 1.0f / static_cast<float>(val));
   } else {
-    const auto scalar_op = rhs_val ? binary_map[kDiv] : lhs_val_binary_map[kDiv];
+    const auto scalar_op = rhs_val ? binary_map[op_type] : lhs_val_binary_map[op_type];
     NDObject *obj;
     if constexpr (std::is_same<T, ScalarRef *>::value) {
       obj = new DivScalarRefOp(scalar_op, input, val);
@@ -670,14 +673,14 @@ NDObject *GetBinaryS(Kernel *kernel, T val, NDObject *input) {
     }
     vkernel->Append(obj);
     return obj;
-  } else if constexpr (op_type == BinaryType::kDiv) {
+  } else if constexpr (op_type == kDiv || op_type == kHpDiv) {
     const auto dtype = input->type_id_;
     if (g_system.Arch() == kAiCore_C310) {
       if (dtype == kFloat32) {
-        return DivScalar<T, rhs_val>(kernel, val, input);
+        return DivScalar<op_type, T, rhs_val>(kernel, val, input);
       }
       if (dtype == kFloat16 || dtype == kBFloat16) {
-        auto result = DivScalar<T, rhs_val>(kernel, val, kernel->Cast(input, kFloat32));
+        auto result = DivScalar<op_type, T, rhs_val>(kernel, val, kernel->Cast(input, kFloat32));
         return kernel->Cast(result, dtype);
       }
     }
@@ -1371,6 +1374,11 @@ NDObject *Kernel::Binary(L lhs, R rhs) {
       DvmException("int32 bitwise operations currently require C310");
     }
   }
+  if constexpr (op_type == kHpDiv) {
+    if (g_system.Arch() != kAiCore_C310) {
+      return Binary<kDiv>(lhs, rhs);
+    }
+  }
   if constexpr (!std::is_same<L, NDObject *>::value) {
     if (rhs->type_id_ == kBool && g_system.Arch() != kAiCore_C310) {
       return NoLossCast(this, Binary<op_type>(lhs, NoLossCast(this, rhs, kFloat16)), kBool);
@@ -1397,7 +1405,7 @@ NDObject *Kernel::Binary(L lhs, R rhs) {
         }
         break;
       case kBFloat16: {
-        if constexpr (op_type == BinaryType::kPow || op_type == BinaryType::kDiv) {
+        if constexpr (op_type == kPow || op_type == kDiv || op_type == kHpDiv) {
           return BinaryPromotion<op_type, DataType::kFloat32>(this, lhs, rhs);
         }
         break;
@@ -1406,7 +1414,7 @@ NDObject *Kernel::Binary(L lhs, R rhs) {
         if constexpr (op_type == BinaryType::kPow) {
           return BinaryPromotion<op_type, DataType::kFloat32>(this, lhs, rhs);
         }
-        if constexpr (op_type == BinaryType::kDiv) {
+        if constexpr (op_type == kHpDiv) {
           if (g_system.Arch() == kAiCore_C310) {
             return BinaryPromotion<op_type, DataType::kFloat32>(this, lhs, rhs);
           }
@@ -1485,6 +1493,7 @@ DEF_BINARY(BinaryType::kAdd);
 DEF_BINARY(BinaryType::kSub);
 DEF_BINARY(BinaryType::kMul);
 DEF_BINARY(BinaryType::kDiv);
+DEF_BINARY(BinaryType::kHpDiv);
 DEF_BINARY(BinaryType::kPow);
 DEF_BINARY(BinaryType::kMaximum);
 DEF_BINARY(BinaryType::kMinimum);

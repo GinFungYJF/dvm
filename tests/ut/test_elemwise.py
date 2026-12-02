@@ -567,16 +567,16 @@ def test_binary_float_scalar_ref(op, func):
 @arg_mark(plat_marks=['platform_ascend910b'], level_mark='level0', card_mark='onecard', essential_mark='essential')
 @pytest.mark.skipif(dvm.Device.arch() != 'AscendC310', reason="C310 scalar division precision")
 @pytest.mark.parametrize('dtype', ['float16', 'bfloat16'])
-def test_div_low_precision_scalar_ref(dtype):
+def test_hpdiv_low_precision_scalar_ref(dtype):
     t = Tester('vector:dyn', use_pass_opt=True)
     a = np.arange(1, 132, dtype=np.float16 if dtype == 'float16' else np.float32)
     x = t.load(a, dtype)
     scalar = t.scalar()
-    out = t.store(t.div(x, scalar))
-    reverse_out = t.store(t.div(scalar, x))
+    out = t.store(t.hpdiv(x, scalar))
+    reverse_out = t.store(t.hpdiv(scalar, x))
     boundary = 2049 if dtype == 'float16' else 1001
-    forward = t.store(t.div(x, boundary))
-    reverse = t.store(t.div(boundary, x))
+    forward = t.store(t.hpdiv(x, boundary))
+    reverse = t.store(t.hpdiv(boundary, x))
 
     def rounded(values):
         if dtype == 'float16':
@@ -587,8 +587,6 @@ def test_div_low_precision_scalar_ref(dtype):
         scalar.update(value)
         t.run()
         forward_expected = a.astype(np.float32) / np.float32(value)
-        if isinstance(value, float):
-            forward_expected = a.astype(np.float32) * (np.float32(1) / np.float32(value))
         assert t.check(out, rounded(forward_expected), eps=0)
         assert t.check(reverse_out, rounded(np.float32(value) / a.astype(np.float32)), eps=0)
     assert t.check(forward, rounded(a.astype(np.float32) / np.float32(boundary)), eps=0)
@@ -615,3 +613,39 @@ def test_bool_cast_eliminate():
     x2 = t.logical_or(t.logical_not(x0), x1)
     t.store_expect(x2, np.logical_or(np.logical_not(a), b))
     assert (t.run_check())
+
+
+@arg_mark(plat_marks=['platform_ascend910b'], level_mark='level0', card_mark='onecard', essential_mark='essential')
+@pytest.mark.skipif(dvm.Device.arch() != 'AscendC310', reason='C310 high-precision division')
+@pytest.mark.parametrize('dtype', ['float32', 'float16', 'bfloat16'])
+def test_hpdiv(dtype):
+    t = Tester()
+    a = np.full((3, 131), 0.4794066250324249, dtype=np.float32)
+    b = np.full((1, 131), 0.9999949932098389, dtype=np.float32)
+    if dtype == 'float16':
+        a, b = a.astype(np.float16), b.astype(np.float16)
+    elif dtype == 'bfloat16':
+        a = t.convert_from_bf16(t.convert_to_bf16(a))
+        b = t.convert_from_bf16(t.convert_to_bf16(b))
+    x, y = t.load(a, dtype), t.load(b, dtype)
+    precise = t.store(t.hpdiv(x, y))
+    ordinary = t.store(t.div(x, y))
+    right = t.store(t.hpdiv(x, 7.0))
+    left = t.store(t.hpdiv(7.0, y))
+    t.run()
+
+    def rounded(values):
+        values = values.astype(np.float32)
+        if dtype == 'float16':
+            return values.astype(np.float16)
+        if dtype == 'bfloat16':
+            return t.convert_from_bf16(t.convert_to_bf16(values))
+        return values
+
+    assert t.check(precise, rounded(a.astype(np.float64) / b), eps=0)
+    assert t.check(ordinary, rounded(a.astype(np.float64) / b))
+    assert t.check(right, rounded(a.astype(np.float64) / 7.0), eps=0)
+    assert t.check(left, rounded(7.0 / b.astype(np.float64)), eps=0)
+    assert 'HpDiv.fp32' in t.das() and 'Div.fp' in t.das()
+    if dtype == 'float32':
+        assert np.any(t.output(precise) != t.output(ordinary))
