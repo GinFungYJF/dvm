@@ -51,7 +51,7 @@ enum UnaryType {
   kFloor,
   kCeil,
   kTrunc,
-  kTanh,  // GPU FP32
+  kTanh,
   kUnaryTypeEnd,
 };
 

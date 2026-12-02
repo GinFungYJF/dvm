@@ -20,9 +20,6 @@
 #include "xkernel.h"
 #include "comm.h"
 #include "msprof.h"
-#ifdef DVM_ARCH_GPU
-#include "gpu_pointwise.h"
-#endif
 
 namespace dvm {
 namespace {
@@ -1670,7 +1667,8 @@ class EagerVector : public VectorKernel {
     return cube_code;
   }
 
-  uint64_t CodeGenV() {
+  uint64_t CodeGenV(bool io_bound = true) {
+    if (io_bound && TryEmitPointwise()) return 0;
     BuildDomain();
     uint64_t core_total = g_system.CoreNum();
     PrepareTiling();
@@ -2395,18 +2393,6 @@ void _SplitKernel::BuildKernel(EagerVector *kernel, const EagerArea *area, WsAll
   ctx_->gen_.clear();
 }
 
-uint64_t _SplitKernel::CodeGenVector(EagerVector *kernel, size_t reloc_size) {
-#ifdef DVM_ARCH_GPU
-  // A single scheduled region can use the logical DAG order for alias and last-use checks.
-  if (ktype_ == KernelType::kEager && flags_ == KernelFlag::kUnifyWS && kernel_used_ == 1 && reloc_size == 0 &&
-      g_system.code_launch_ == System::CodeLaunchGPU && gpu::TryEmitPointwise(objects_, kernel->code_)) {
-    kernel->tile_num_ = kernel->code_.block_dim_;
-    return 0;
-  }
-#endif
-  return kernel->CodeGenV();
-}
-
 void _SplitKernel::CodeGenR(const RelocEntry *relocs, size_t reloc_size, WsAllocator *ws_alloc) {
   for (auto reloc = relocs; reloc < relocs + reloc_size; ++reloc) {
     static_cast<NDAccess *>(reloc->io)->addr_.gm = reloc->addr;
@@ -2476,7 +2462,7 @@ void _SplitKernel::CodeGenR(const RelocEntry *relocs, size_t reloc_size, WsAlloc
         ctx_->Free(output->addr_.gm, GetStoreSize(output));
       }
     } else {
-      if (uint64_t ws_size = CodeGenVector(kernel, reloc_size); ws_size > 0) {
+      if (uint64_t ws_size = kernel->CodeGenV(!late_bind_io_ && ctx_->slot_ws_.empty()); ws_size > 0) {
         void *ws_mem;
         if (auto mem = ctx_->Alloc(ws_size)) {
           ws_mem = mem->addr;

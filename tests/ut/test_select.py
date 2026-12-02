@@ -102,6 +102,37 @@ def test_select_bool_input(shape, type, eps):
 
 
 @arg_mark(plat_marks=['platform_ascend910b'], level_mark='level0', card_mark='onecard', essential_mark='essential')
+@pytest.mark.parametrize('cond_dtype', ['bool', 'bfloat16'])
+@pytest.mark.gpu
+def test_select_bfloat16(cond_dtype):
+    t = Tester()
+    c220 = dvm.Device.arch() == 'AscendC220'
+
+    def load(data, dtype):
+        node = t.load(list(data.shape), dtype)
+        t.input(node, data)
+        return t.cast(node, 'float32') if c220 and dtype == 'bfloat16' else node
+
+    small = 0x0d80 if c220 else 0x3f00  # Exercise a value below FP16 range on the explicit FP32 path.
+    mask_bits = np.array([0x0000, 0x8000, 0x3f80, 0xbf80, small, 0x8000 | small, 0x7f80, 0x7fc1], dtype=np.uint16)
+    truth = (mask_bits & 0x7fff) != 0
+    lhs = np.array([[0x7fc1], [0x8000], [0x7f7f]], dtype=np.uint16)
+    rhs = np.array([0xffa3, 0x0001, 0xff80, 0x0080, 0x0000, 0xc000, 0x3f80, 0x8001], dtype=np.uint16)
+    cond = load(truth if cond_dtype == 'bool' else mask_bits, cond_dtype)
+    if c220:
+        cond = t.cast(cond, 'bool')
+    value = t.select(cond, load(lhs, 'bfloat16'), load(rhs, 'bfloat16'))
+    assert value.dtype() == (dvm.DataType.float32 if c220 else dvm.DataType.bfloat16)
+    out = t.store(value)
+    t.run()
+    expected = np.where(truth, lhs, rhs)
+    if c220:
+        expected = (expected.astype(np.uint32) << 16).view(np.float32)
+    np.testing.assert_array_equal(t.output(out), expected)
+    assert ('Select.fp32' if c220 else 'Select.bf16') in t.das()
+
+
+@arg_mark(plat_marks=['platform_ascend910b'], level_mark='level0', card_mark='onecard', essential_mark='essential')
 @pytest.mark.gpu
 def test_select_scalar():
     t = Tester()

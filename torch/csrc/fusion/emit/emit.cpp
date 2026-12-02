@@ -35,7 +35,6 @@ bool SupportedDtype(at::ScalarType t) {
     case at::kHalf:
     case at::kBFloat16:
     case at::kInt:
-    case at::kLong:
       return true;
     default:
       return false;
@@ -200,10 +199,6 @@ bool Eligible(const at::Tensor &t) {
   if (t.dim() > 10) {
     return false;
   }
-  if (t.scalar_type() == at::kLong) {
-    // GPU VM has no int64 arithmetic path; only loads/stores are defined.
-    return false;
-  }
   return SupportedDtype(t.scalar_type());
 }
 
@@ -269,9 +264,6 @@ EmitResult EmitBinary(EmitCtx &ctx, dvm::BinaryType op, const at::Tensor &a,
     default:
       return std::nullopt;
   }
-  if (res == nullptr) {
-    return std::nullopt;
-  }
 
   if ((op == dvm::kMaximum || op == dvm::kMinimum) && IsFloatDtype(a)) {
     // The VM comparison selects b when a is NaN. ATen propagates either NaN.
@@ -320,9 +312,6 @@ EmitResult EmitBinaryScalar(EmitCtx &ctx, dvm::BinaryType op, const at::Tensor &
       break;
     default:
       return std::nullopt;
-  }
-  if (res == nullptr) {
-    return std::nullopt;
   }
   std::vector<int64_t> out_shape(a.sizes().begin(), a.sizes().end());
   at::Tensor out = AllocateLike(out_shape, a.scalar_type(), a);
@@ -445,9 +434,6 @@ EmitResult EmitBinaryScalarLhs(EmitCtx &ctx, dvm::BinaryType op, const at::Scala
       break;
     default:
       return std::nullopt;
-  }
-  if (res == nullptr) {
-    return std::nullopt;
   }
   at::Tensor out = AllocateLike(out_shape, b.scalar_type(), b);
   ctx.k->Write(out, res);
@@ -581,9 +567,6 @@ EmitResult EmitUnary(EmitCtx &ctx, dvm::UnaryType op, const at::Tensor &a) {
       break;
     default:
       return std::nullopt;
-  }
-  if (res == nullptr) {
-    return std::nullopt;
   }
   std::vector<int64_t> out_shape(a.sizes().begin(), a.sizes().end());
   at::Tensor out = AllocateLike(out_shape, a.scalar_type(), a);
@@ -793,9 +776,6 @@ EmitResult EmitBinaryInplace(EmitCtx &ctx, dvm::BinaryType op, at::Tensor &self,
     default:
       return std::nullopt;
   }
-  if (res == nullptr) {
-    return std::nullopt;
-  }
   ctx.k->WriteInplace(self, res);
   ctx.k->AppendSignature(std::string(ctx.op_name) + "!");
   return self;
@@ -828,9 +808,6 @@ EmitResult EmitBinaryInplaceScalar(EmitCtx &ctx, dvm::BinaryType op, at::Tensor 
       break;
     default:
       return std::nullopt;
-  }
-  if (res == nullptr) {
-    return std::nullopt;
   }
   ctx.k->WriteInplace(self, res);
   ctx.k->AppendSignature(std::string(ctx.op_name) + "!");

@@ -63,9 +63,12 @@ def check_case(case, packed):
             return (centered,)
         if case == "inplace":
             return (acc.add_((std * .25) * centered),)
-        if case == "fanout":
+        if case in ("fanout", "register_pressure"):
             b, c, d = x * col, x - std, x * beta
-            return (centered * b + c * d,)
+            value = centered * b + c * d
+            if case == "register_pressure":
+                value = value + (centered + c) * (b + d)
+            return (value,)
         if case in ("column_store", "ragged_outputs"):
             shifted, corrected = col * 2., std + .375
             return shifted, corrected, (centered * shifted) / corrected
@@ -85,7 +88,7 @@ def check_case(case, packed):
     assert sum("dvm_vm_gpu_packed_code" in k for k in kernels) == int(packed), (case, kernels)
     if packed or case == "long_chain":
         assert len(kernels) == 1, (case, kernels)
-    if not packed and case in ("full", "fanout", "long_chain"):
+    if not packed and case in ("full", "register_pressure", "long_chain"):
         assert any("dvm::gpu::dvm_vm_gpu(" in k for k in kernels), (case, kernels)
     assert len(actual) == len(expected)
     for got, want in zip(actual, expected):
@@ -131,32 +134,35 @@ def check_gelu_training(packed):
         assert torch.equal(got.view(torch.int32), want.view(torch.int32))
 
 
-def check_scalar_factor(packed):
+def check_scalar_fma(packed):
     x, y = [torch.randn(1024, device="cuda") for _ in range(2)]
 
     def run():
-        return (x * .75).add(y, alpha=.1).sub(x, alpha=.3)
+        scaled = (x * .75).add(y, alpha=.1).sub(x, alpha=.3)
+        return scaled, torch.ops.aten.tanh_backward.default(scaled, y)
 
     expected = run()
     actual, kernels = profile(run, x)
     assert len(kernels) == 1 and "dvm_vm_gpu" in kernels[0]
     assert ("dvm_vm_gpu_packed_code" in kernels[0]) == packed
-    assert torch.equal(actual.view(torch.int32), expected.view(torch.int32))
+    for got, want in zip(actual, expected):
+        assert torch.equal(got.view(torch.int32), want.view(torch.int32))
 
 
 def run_cases(setting):
     torch_dvm.disable()
     with torch.cuda.stream(torch.cuda.Stream()):
-        check_scalar_factor(setting != "0")
+        check_scalar_fma(setting != "0")
         if setting == "1":
             return
         check_gelu_training(setting != "0")
         if setting == "0":
             check_case("full", False)
             return
-        for case in ("full", "packed_tail", "column_store", "final_only", "five_outputs", "inplace", "scalar_store"):
+        for case in ("full", "packed_tail", "column_store", "final_only", "five_outputs", "inplace", "scalar_store",
+                     "fanout"):
             check_case(case, True)
-        for case in ("odd_width", "short_tail", "offset", "ragged_outputs", "fanout", "long_chain",
+        for case in ("odd_width", "short_tail", "offset", "ragged_outputs", "register_pressure", "long_chain",
                      "middle_broadcast", "half"):
             check_case(case, False)
         check_partial_overlap()

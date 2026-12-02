@@ -140,6 +140,8 @@ print(ex.report["by_reason"])    # {'Manual': 1}
 
 ## 测试
 
+在仓库根目录运行 Eager 融合测试。
+
 ```bash
-python -m pytest tests/torch_eager_fusion -q
+python -m pytest torch/tests -q
 ```

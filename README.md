@@ -150,13 +150,14 @@ and [matrix multiplication with post-fusion](examples/04_matmul_post_fusion.py).
 
 For C++ applications, include the DVM headers and link `libdvm.a` as shown in the [C++ example](examples/cc/README.md).
 
-### Enable operator fusion in PyTorch
+### Use DVM fusion in PyTorch
 
-On NVIDIA GPUs, `torch_dvm` automatically fuses supported CUDA operators in PyTorch eager mode. After installing
-a wheel that matches your PyTorch and CUDA versions, add `import torch_dvm` at the start of your training or inference
-script and set `TORCH_DVM_FUSION=True` when launching it. [Installation and usage examples](torch/README.md)
+DVM integrates with PyTorch through the standalone `torch_dvm` wheel or through TorchNPU.
 
-For graph-mode and eager-mode fusion in TorchNPU, follow the [integration guide](docs/pytorch.md).
+- The standalone wheel currently supports only NVIDIA GPUs and automatically fuses supported CUDA operators in eager mode.
+  Install a wheel that matches your PyTorch and CUDA versions, add `import torch_dvm` at the start of your training or
+  inference script, and set `TORCH_DVM_FUSION=True` when launching it. [Installation and usage examples](torch/README.md)
+- On Ascend NPUs, TorchNPU supports DVM fusion in both graph and eager modes. [TorchNPU integration guide](docs/pytorch.md)
 
 ---
 

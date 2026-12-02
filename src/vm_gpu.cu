@@ -24,7 +24,6 @@
 #define _VM_KERNEL_ 1
 #include "isa.h"
 #include "vm_gpu.h"
-#include "gpu_pointwise.cuh"
 
 namespace dvm::gpu {
 namespace {
@@ -967,15 +966,6 @@ __device__ __forceinline__ void StoreAtomicOp(VmCtx &ctx, uint64_t *pc, uint64_t
   });
 }
 
-// Keep the packed arithmetic temporaries out of the general interpreter's live register set.
-__device__ __noinline__ void PointwiseOp(const uint64_t *pc, uint64_t head, uint32_t tile_idx) {
-  const auto table_offset = (head >> V_HEAD_EXT_OFFSET) & V_HEAD_EXT_MASK;
-  const auto &program = *reinterpret_cast<const PointwiseProgram *>(pc + table_offset);
-  for (uint32_t lane = threadIdx.x; lane < kPointwiseThreads; lane += blockDim.x) {
-    RunPointwise(program, tile_idx * kPointwiseThreads + lane);
-  }
-}
-
 __device__ __forceinline__ void RunOp(VmCtx &ctx, uint64_t *pc, uint64_t head, uint32_t tile_idx, bool is_begin,
                                       bool is_end, bool is_last) {
   uint32_t id = head >> V_HEAD_ID_OFFSET;
@@ -1579,9 +1569,6 @@ __device__ __forceinline__ void RunOp(VmCtx &ctx, uint64_t *pc, uint64_t head, u
     case F_ATOMICCUM:
       AtomicCumOp(ctx, pc, head, tile_idx, is_begin);
       break;
-    case F_POINTWISE:
-      PointwiseOp(pc, head, tile_idx);
-      break;
     case F_FMA: {
       vFma op;
       vFma::Decode(pc, head, op);
@@ -1600,11 +1587,129 @@ __device__ __forceinline__ void RunOp(VmCtx &ctx, uint64_t *pc, uint64_t head, u
   }
 }
 
+struct alignas(kPointwiseLanes * sizeof(float)) PointwiseValues {
+  float v[kPointwiseLanes];
+};
+
+__device__ __forceinline__ PointwiseValues Splat(float scalar) {
+  PointwiseValues result;
+#pragma unroll
+  for (uint32_t i = 0; i < kPointwiseLanes; ++i) result.v[i] = scalar;
+  return result;
+}
+
+struct PointwiseIndex {
+  uint32_t dense, row, column;
+};
+
+struct PointwiseTemporaries {
+  PointwiseValues previous;
+  PointwiseValues saved[kPointwiseSaved];
+
+  __device__ __forceinline__ PointwiseValues Read(const PointwiseOperand &operand, PointwiseIndex at) const {
+    switch (operand.source) {
+      case Source::Dense:
+        return *reinterpret_cast<const PointwiseValues *>(operand.address + at.dense);
+      case Source::Column:
+        return *reinterpret_cast<const PointwiseValues *>(operand.address + at.column);
+      case Source::Row:
+        return Splat(operand.address[at.row]);
+      case Source::Scalar:
+        return Splat(*operand.address);
+      case Source::Immediate:
+        return Splat(operand.literal);
+      case Source::Previous:
+        return previous;
+      case Source::Saved:
+        // Constant indices let the compiler keep the temporaries in registers.
+#pragma unroll
+        for (uint32_t i = 0; i < kPointwiseSaved; ++i) {
+          if (operand.slot == i) return saved[i];
+        }
+    }
+    __builtin_unreachable();
+  }
+
+  __device__ __forceinline__ void Save(int slot) {
+#pragma unroll
+    for (int i = 0; i < kPointwiseSaved; ++i) {
+      if (i == slot) saved[i] = previous;
+    }
+  }
+};
+
+__device__ __forceinline__ void WritePointwise(const PointwiseInstruction &insn, PointwiseIndex at,
+                                               PointwiseValues value) {
+  if (!insn.output) return;
+  switch (insn.output_index) {
+    case Index::Dense:
+      *reinterpret_cast<PointwiseValues *>(insn.output + at.dense) = value;
+      break;
+    case Index::Column:
+      if (at.row == 0) *reinterpret_cast<PointwiseValues *>(insn.output + at.column) = value;
+      break;
+    case Index::Row:
+      if (at.column == 0) insn.output[at.row] = value.v[0];
+      break;
+    case Index::Scalar:
+      if (at.dense == 0) insn.output[0] = value.v[0];
+      break;
+  }
+}
+
+__device__ __forceinline__ PointwiseValues Evaluate(const PointwiseInstruction &insn,
+                                                    const PointwiseTemporaries &values, PointwiseIndex at) {
+  auto a = values.Read(insn.inputs[0], at);
+  if (insn.op == Arithmetic::Tanh) {
+#pragma unroll
+    for (auto &lane : a.v) lane = tanhf(lane);
+    return a;
+  }
+  auto b = values.Read(insn.inputs[1], at);
+  if (insn.op == Arithmetic::Fma) {
+    auto c = values.Read(insn.inputs[2], at);
+#pragma unroll
+    for (uint32_t i = 0; i < kPointwiseLanes; ++i) {
+      a.v[i] = __fmaf_rn(insn.negate_product ? -a.v[i] : a.v[i], b.v[i], c.v[i]);
+    }
+    return a;
+  }
+#pragma unroll
+  for (uint32_t i = 0; i < kPointwiseLanes; ++i) {
+    switch (insn.op) {
+      case Arithmetic::Add:
+        a.v[i] = __fadd_rn(a.v[i], b.v[i]);
+        break;
+      case Arithmetic::Sub:
+        a.v[i] = __fsub_rn(a.v[i], b.v[i]);
+        break;
+      case Arithmetic::Mul:
+        a.v[i] = __fmul_rn(a.v[i], b.v[i]);
+        break;
+      case Arithmetic::Div:
+        a.v[i] = __fdiv_rn(a.v[i], b.v[i]);
+        break;
+      default:
+        __builtin_unreachable();
+    }
+  }
+  return a;
+}
+
 }  // namespace
 
-__global__ void dvm_vm_gpu_packed_code(__grid_constant__ const VmParam param) {
-  const auto &program = *reinterpret_cast<const PointwiseProgram *>(param.code + PointwiseCode::kProgram);
-  RunPointwise(program, blockIdx.x * kPointwiseThreads + threadIdx.x);
+__global__ void dvm_vm_gpu_packed_code(__grid_constant__ const PointwiseProgram program) {
+  uint32_t dense = (blockIdx.x * kPointwiseThreads + threadIdx.x) * kPointwiseLanes;
+  if (dense >= program.elements) return;
+  uint32_t row = dense / program.width;
+  PointwiseIndex at{dense, row, dense - row * program.width};
+  PointwiseTemporaries values{};
+  for (int pc = 0; pc < program.count; ++pc) {
+    const auto &insn = program.ops[pc];
+    values.previous = Evaluate(insn, values, at);
+    values.Save(insn.save_slot);
+    WritePointwise(insn, at, values.previous);
+  }
 }
 
 __global__ void dvm_vm_gpu(__grid_constant__ const VmParam param) {
@@ -1694,13 +1799,13 @@ struct GpuSystem {
 
 static GpuSystem g_gpu;
 
+int LaunchPointwise(const PointwiseProgram &program, uint32_t block_dim, void *stream) {
+  dvm_vm_gpu_packed_code<<<block_dim, kPointwiseThreads, 0, reinterpret_cast<cudaStream_t>(stream)>>>(program);
+  return static_cast<int>(cudaPeekAtLastError());
+}
+
 int LaunchVM(const VmParam &param, uint32_t block_dim, uint32_t threads, uint32_t shared_bytes, void *stream) {
-  cudaStream_t cuda_stream = reinterpret_cast<cudaStream_t>(stream);
-  if (PointwiseCode::Matches(param, threads, shared_bytes)) {
-    dvm_vm_gpu_packed_code<<<block_dim, threads, 0, cuda_stream>>>(param);
-  } else {
-    dvm_vm_gpu<<<block_dim, threads, shared_bytes, cuda_stream>>>(param);
-  }
+  dvm_vm_gpu<<<block_dim, threads, shared_bytes, reinterpret_cast<cudaStream_t>(stream)>>>(param);
   return static_cast<int>(cudaPeekAtLastError());
 }
 

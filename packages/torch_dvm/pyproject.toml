@@ -6,4 +6,4 @@ build-backend = "setuptools.build_meta"
 cuda-minimum = "12.0"
 
 [tool.pytest.ini_options]
-testpaths = ["../../tests/torch_eager_fusion"]
+testpaths = ["../../torch/tests"]

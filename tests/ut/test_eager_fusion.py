@@ -13,8 +13,10 @@
 # limitations under the License.
 # ============================================================================
 
+import os
 import pytest
 import numpy as np
+import dvm
 from dvm.tester import Tester
 from tests.mark_utils import arg_mark
 
@@ -38,6 +40,30 @@ def test_eager_split_end(mode):
         t.store_expect(x, expect)
         assert (t.run_check())
         t.reset()
+
+
+@pytest.mark.gpu
+@pytest.mark.skipif(dvm.Device.arch() != 'Gpu', reason='checks GPU pointwise code generation')
+@pytest.mark.parametrize('mode,packed', [
+    ('eager', True), ('eager:unify_ws', False), ('eager:lazy,unify_ws', True), ('split:dyn,unify_ws', False),
+])
+def test_pointwise_after_reduce(mode, packed):
+    t = Tester(mode)
+    a = np.arange(32 * 128, dtype=np.float32).reshape(32, 128) % 7
+    b = np.arange(7 * 128, dtype=np.float32).reshape(7, 128) % 5
+    red = t.sum(t.load(a), [0], True)
+    t.store_expect(t.add(t.mul(red, t.load(b)), red), a.sum(axis=0) * (b + 1))
+    assert t.run_check()
+    enabled = os.environ.get('DVM_GPU_POINTWISE', '1') == '1'
+    assert ('Pointwise.fp32.ops(2)' in t.das()) == (enabled and packed)
+
+
+@pytest.mark.gpu
+def test_static_split_pointwise_io():
+    t = Tester('split:unify_ws')
+    x = t.load(np.zeros(256, np.float32))
+    t.store_expect(t.mul(t.add(x, 2.0), 3.0), 6.0)
+    assert t.run_check()
 
 
 @arg_mark(plat_marks=['platform_ascend910b'], level_mark='level0', card_mark='onecard', essential_mark='essential')
@@ -128,7 +154,7 @@ def test_eager_dead_node():
     x5 = t.mul(x4, 2.0)
     t.store_expect(x5, (0.3 + 0.1) * 2.0)
     assert (t.run_check())
-    assert (t.das().count("load.") == 1)
+    assert t.dump().count("= Load()") == 1
     t.reset()
 
 
@@ -659,7 +685,8 @@ def test_skip_output(mode):
 @pytest.mark.gpu
 def test_store_inplace():
     t = Tester("eager")
-    a = np.random.normal(0, 0.1, [64, 128]).astype(np.float32)
+    # An odd width keeps both store addresses visible in the VM disassembly.
+    a = np.random.normal(0, 0.1, [64, 127]).astype(np.float32)
     x0 = t.load(a)
     x1 = t.sum(x0, (0,), True)
     x2 = t.mul(x1, 0.5)

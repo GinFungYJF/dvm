@@ -21,9 +21,6 @@
 #include "runtime.h"
 #include "code.h"
 #include "ops.h"
-#ifdef DVM_ARCH_GPU
-#include "gpu_pointwise.h"
-#endif
 
 namespace dvm {
 namespace {
@@ -813,14 +810,6 @@ void DumpOneHot(const DumpInfo &dump_info, std::ostringstream &oss) {
   DumpVal("dup_round", op.dup_round, oss);
 }
 
-#ifdef DVM_ARCH_GPU
-void DumpPointwise(const DumpInfo &info, std::ostringstream &oss) {
-  const auto &program = *reinterpret_cast<const gpu::PointwiseProgram *>(info.insn + info.ext);
-  oss << "ops(" << unsigned(program.count) << "), width(" << program.width << "), saved(" << unsigned(program.saved)
-      << ")";
-}
-#endif
-
 void DumpCustom(const DumpInfo &dump_info, std::ostringstream &oss) {
   vCustom op;
   vCustom::Decode(dump_info.insn, op);
@@ -1079,10 +1068,7 @@ std::unordered_map<uint64_t, std::tuple<DumpFunc *, std::string, std::string>> o
   {V_ONE_HOT_B16, {&DumpOneHot, "OneHot", "b16"}},
   {V_CUSTOM, {&DumpCustom, "Custom", "x"}},
   {V_FMA, {&DumpFma, "Fma", "fp32"}},
-#ifdef DVM_ARCH_GPU
-  {V_GPU_POINTWISE, {&DumpPointwise, "Pointwise", "fp32"}},
-  {V_GPU_TANH, {&DumpUnary, "Tanh", "fp32"}},
-#endif
+  {V_TANH, {&DumpUnary, "Tanh", "fp32"}},
 };
 
 enum vPipe {
@@ -1207,17 +1193,23 @@ class DisAssembler {
   explicit DisAssembler(std::ostringstream &oss_) : oss(oss_) {}
 
   void Run(Code *code, const char *prefix) {
-    uint64_t entry = *reinterpret_cast<uint64_t *>(code->data_ + sizeof(uint64_t));
-    uint8_t *bcode = code->data_ + code->HeadSize();
-    uint64_t bcode_size = code->data_size_ - code->HeadSize();
     oss << "// target=" << code->target_ << ", block_dim=" << code->block_dim_;
 #ifdef DVM_ARCH_GPU
     oss << ", threads=" << code->threads_ << ", shared_bytes=" << code->shared_bytes_ << std::endl;
+    if (code->vm_type_ == Code::kVmPointwise) {
+      const auto &program = code->GetPointwise();
+      oss << prefix << ".Pointwise.fp32.ops(" << unsigned(program.count) << "), width(" << program.width
+          << "), saved(" << unsigned(program.saved) << ")";
+      return;
+    }
 #else
     void *ffts = *reinterpret_cast<void **>(code->data_);
     oss << ", ffts_addr=" << ffts << std::endl;
 #endif
     oss << prefix << ".";
+    uint64_t entry = *reinterpret_cast<uint64_t *>(code->data_ + sizeof(uint64_t));
+    uint8_t *bcode = code->data_ + code->HeadSize();
+    uint64_t bcode_size = code->data_size_ - code->HeadSize();
     auto ktype = entry & V_ENTRY_MASK_TYPE;
     if (ktype == V_ENTRY_TYPE_V) {
       DasVec(entry, bcode, bcode_size, "");

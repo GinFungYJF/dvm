@@ -426,6 +426,7 @@ class VectorKernel;
 #define OBJ_FLAG_REDUCE_EMIT_RMPAD (1u << 14)
 
 // static flags
+#define OBJ_FLAG_PERSISTENT_MASK 0xffff0000u
 #define OBJ_FLAG_WORKSPACE (1u << 16)
 #define OBJ_FLAG_XHS (2u << 16)
 #define OBJ_FLAG_XOUT (4u << 16)
@@ -518,7 +519,7 @@ class DVM_EXPORT NDObject {
     index_ = index;
     xbuf_ = 0;
     reuse_dep_ = 0;
-    flags_ &= 0xffff0000u;
+    flags_ &= OBJ_FLAG_PERSISTENT_MASK;
   }
 
   template <typename T>
