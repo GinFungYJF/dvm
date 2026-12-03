@@ -2159,15 +2159,14 @@ void _SplitKernel::BuildKernel(EagerVector *kernel, const EagerArea *area, WsAll
         op->Ndd()->dims = op->lhs_->nd_.dims();
       } else if (op->obj_id_ == kReduce && !static_cast<ReduceOp *>(op)->KeepDims()) {
         auto &dims = op->Ndd()->dims;
-        auto &input = op->lhs_->nd_.dims();
-        int d = dims.size() - 1;
-        dims.resize(input.size());
-        for (int i = input.size() - 1; i >= 0; --i) {
-          if (input[i] == dims[d]) {
-            dims[i] = input[i];
-            d--;
-          } else {
-            dims[i] = 1;
+        dims = op->lhs_->nd_.dims();
+        auto axes = static_cast<ReduceOp *>(op)->DimRef();
+        int64_t in_size = op->lhs_->shape_ref_->size;
+        if (in_size > 0) {
+          for (size_t i = 0; i < axes->size; ++i) {
+            auto axis = axes->data[i];
+            if (axis < 0) axis += in_size;
+            dims[in_size - 1 - axis] = 1;
           }
         }
       }

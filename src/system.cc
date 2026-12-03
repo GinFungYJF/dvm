@@ -317,7 +317,6 @@ void System::DoInit() {
     code_launch_ = CodeLaunchNone;
     return;
   }
-  inited_ = true;
   soc_name_ = kSocGpu;
   arch_ = kAiCore_Gpu;
 
@@ -356,6 +355,7 @@ void System::DoInit() {
 
   pass_opt_ = pass::CreateOptimizer(arch_);
   code_launch_ = CodeLaunchGPU;
+  inited_ = true;
 }
 
 #else

@@ -1611,6 +1611,9 @@ __global__ void dvm_vm_gpu(__grid_constant__ const VmParam param) {
       }
       RunOp(ctx, op_pc, head, tile_idx, is_begin, is_end, is_last);
     }
+    if (count > 1) {
+      __syncthreads();
+    }
     ++tile_idx;
     --count;
   }

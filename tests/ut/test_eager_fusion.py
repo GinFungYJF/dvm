@@ -186,6 +186,28 @@ def test_eager_stop_fuse_reduce():
 
 
 @arg_mark(plat_marks=['platform_ascend910b'], level_mark='level0', card_mark='onecard', essential_mark='essential')
+@pytest.mark.parametrize('mode', ["eager", "split"])
+@pytest.mark.parametrize('shape, axes', [
+    ((2, 3), (1,)),
+    ((2, 3), (-1,)),
+    ((2, 3), (0, 1)),
+    ((4, 4), (0,)),
+    ((), (0,)),
+    ((), (-1,)),
+])
+def test_eager_reduce_no_keepdims_store(mode, shape, axes):
+    """Restore reduction axes for stores, including repeated dimensions and scalars."""
+    t = Tester(mode)
+    data = np.arange(np.prod(shape), dtype=np.float32).reshape(shape)
+    values = data + 1.0
+    expect = np.asarray(np.sum(values, axis=axes) if shape else values, dtype=np.float32)
+    x = t.add(t.load(data), 1.0)
+    out = t.store_expect(t.sum(x, axes, False), expect)
+    assert t.run_check()
+    assert t.output(out).shape == expect.shape
+
+
+@arg_mark(plat_marks=['platform_ascend910b'], level_mark='level0', card_mark='onecard', essential_mark='essential')
 @pytest.mark.gpu
 def test_eager_reduce_multi_user():
     t = Tester("eager")
