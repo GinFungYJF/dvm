@@ -861,7 +861,7 @@ void AxpyFusion(BasicBlock &bb) {
         mul = match(obj->lhs_);
       }
       if (mul != nullptr && self->type_id_ == kFloat32) {
-        auto fused = new AxpyOp(self, mul->lhs_, mul->GetScalar());
+        auto fused = new AxpyOp(mul->lhs_, self, mul->GetScalar(), vFma::kScalarFactor, false);
         if (bb.is_dynamic_) {
           shapes[obj->shape_ref_] = fused->shape_ref_;
         } else {

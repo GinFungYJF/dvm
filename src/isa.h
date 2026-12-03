@@ -234,6 +234,7 @@ enum vSimdInsnID {
   V_HPDIV,  // [c310]
   V_HPDIVS,  // [c310]
   V_SHPDIV,  // [c310]
+  V_FMA,  // [c310] FP32 fused multiply-add
   V_NONE,
 };
 
@@ -743,6 +744,26 @@ struct vBroadcastS_B64 {
     pc[1] = op.count;
     pc[2] = op.high << 32 | op.scalar;
     return size;
+  }
+};
+
+struct vFma : vBinary {
+  enum Mode : uint32_t { kTensors, kScalarAddend, kScalarFactor };
+  uint32_t operand;  // third buffer offset or FP32 immediate bits
+  Mode mode;
+  bool negate_product;
+  // pc[0..1] use the vBinary layout, with mode in bits 36..37 and the product sign in bit 38 of pc[1].
+  __aicore_inline__ void Decode(bcodeptr_t pc, uint64_t head, vFma &op) {
+    vBinary::Decode(pc, head, op);
+    op.mode = static_cast<Mode>((pc[1] >> 36) & 3);
+    op.negate_product = (pc[1] >> 38) & 1;
+    op.operand = static_cast<uint32_t>(pc[2]);
+  }
+  __aicore_inline__ uint64_t Encode(bcodeptr_t pc, uint64_t id, const vFma &op) {
+    pc[0] = vMakeSimdHead(id, op.xn, 3);
+    pc[1] = op.count << 48 | uint64_t(op.negate_product) << 38 | uint64_t(op.mode) << 36 | op.xd << 18 | op.xm;
+    pc[2] = op.operand;
+    return 3;
   }
 };
 

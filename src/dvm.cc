@@ -1508,15 +1508,57 @@ NDObject *Kernel::Axpy(NDObject *self, NDObject *other, T alpha) {
     return nullptr;
   }
   if (g_system.Arch() == kAiCore_C310) {
-    auto obj = new AxpyOp(self, other, EncodeScalar(alpha, self->type_id_));
-    kernel_->Append(obj);
-    return obj;
+    return Fma(other, static_cast<float>(alpha), self);
   }
   auto scaled = Binary<BinaryType::kMul>(other, alpha);
   return Binary<BinaryType::kAdd>(self, scaled);
 }
 
 template NDObject *Kernel::Axpy<float>(NDObject *, NDObject *, float);
+
+template <vFma::Mode mode>
+static NDObject *AppendFma(VKernel *kernel, NDObject *lhs, NDObject *rhs, NDObject *addend, scode_t scalar,
+                          bool negate_product) {
+  NDObject *result;
+  if constexpr (mode == vFma::kTensors) {
+    result = new FmaOp(lhs, rhs, addend, negate_product);
+  } else {
+    result = new AxpyOp(lhs, rhs, scalar, mode, negate_product);
+  }
+  kernel->Append(result);
+  return result;
+}
+
+template <bool negate_product, typename B, typename C>
+static NDObject *FusedMulAdd(Kernel *kernel, NDObject *a, B b, C c) {
+  if constexpr (std::is_same<B, NDObject *>::value && std::is_same<C, NDObject *>::value) {
+    return AppendFma<vFma::kTensors>(kernel->GetImpl(), a, b, c, 0, negate_product);
+  } else if constexpr (std::is_same<B, NDObject *>::value) {
+    return AppendFma<vFma::kScalarAddend>(kernel->GetImpl(), a, b, nullptr,
+                                        EncodeScalar(static_cast<float>(c)), negate_product);
+  } else {
+    return AppendFma<vFma::kScalarFactor>(kernel->GetImpl(), a, c, nullptr,
+                                        EncodeScalar(static_cast<float>(b)), negate_product);
+  }
+}
+
+template <typename B, typename C>
+NDObject *Kernel::Fma(NDObject *a, B b, C c) { return FusedMulAdd<false>(this, a, b, c); }
+
+template <typename B, typename C>
+NDObject *Kernel::Fms(NDObject *a, B b, C c) { return FusedMulAdd<true>(this, a, b, c); }
+
+#define DEF_FMA(B, C) \
+  template NDObject *Kernel::Fma<B, C>(NDObject *, B, C); \
+  template NDObject *Kernel::Fms<B, C>(NDObject *, B, C)
+DEF_FMA(NDObject *, NDObject *);
+DEF_FMA(float, NDObject *);
+DEF_FMA(NDObject *, float);
+DEF_FMA(double, NDObject *);
+DEF_FMA(NDObject *, double);
+DEF_FMA(int32_t, NDObject *);
+DEF_FMA(NDObject *, int32_t);
+#undef DEF_FMA
 
 NDObject *Kernel::Select(NDObject *cond, NDObject *lhs, NDObject *rhs) {
   if (lhs->type_id_ == kInt64) {

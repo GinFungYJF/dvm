@@ -64,8 +64,7 @@ static const InsnIdTable binary_id_list[] = {
   {"BitwiseAnd", {V_NONE, V_NONE, V_NONE, V_NONE, V_BITWISE_AND_INT32, V_NONE}},
   {"BitwiseOr", {V_NONE, V_NONE, V_NONE, V_NONE, V_BITWISE_OR_INT32, V_NONE}},
   {"HpDiv", {V_NONE, V_NONE, V_NONE, V_HPDIV, V_NONE, V_NONE}},
-  // AxpyOp uses a private tag at kBinaryTypeEnd and encodes alpha separately.
-  {"Axpy", {V_NONE, V_NONE, V_NONE, V_NONE, V_NONE, V_NONE}}};
+  {"FmaScalar", {V_NONE, V_NONE, V_NONE, V_FMA, V_NONE, V_NONE}}};
 
 static const InsnIdTable binarys_id_list[] = {
   // must keep consistent order with BinarySOpType
@@ -544,6 +543,7 @@ static constexpr ObjectMeta GenObjectMeta() {
     {kGenSimd0, 0, nullptr, nullptr, nullptr, CubeOp::ShapeProp},                                             // CubeOp
     {kGenSimd0, 0, nullptr, nullptr, nullptr, GmmOp::ShapeProp},                                              // GmmOp
     {kGenSimd1, F_IP | F_NS | F_LR, nullptr, nullptr, nullptr},                           // Bitcast
+    {kGenSimd3, F_IP | F_NS | F_LR | F_RR, nullptr, nullptr, nullptr, nullptr},  // FmaOp
   };
 
   ObjectMeta meta;
@@ -2478,6 +2478,57 @@ void _BinaryNormalizer::Normalize(NDObject *self, std::vector<NDObject *> &run_o
   self->nd_ = self->lhs_->nd_;
 }
 
+static uint64_t EmitFma(NDObject *node, vFma::Mode mode, uint32_t operand, bool negate_product) {
+  vFma op;
+  op.xd = node->xbuf_;
+  op.xn = node->lhs_->xbuf_;
+  op.xm = node->rhs_->xbuf_;
+  op.count = node->nd_.stride_back();
+  op.operand = operand;
+  op.mode = mode;
+  op.negate_product = negate_product;
+  return vFma::Encode(node->insn_, V_FMA, op);
+}
+
+uint64_t FmaOp::Emit(VectorKernel &k) {
+  return EmitFma(this, vFma::kTensors, static_cast<uint32_t>(Addend()->xbuf_), negate_product_);
+}
+
+NDObject *FmaOp::Clone(CloneHelper &h) {
+  return new FmaOp(h.GetClone(lhs_), h.GetClone(rhs_), h.GetClone(Addend()), negate_product_);
+}
+
+void FmaOp::Dump(bool verbose, std::ostringstream &oss) {
+  oss << "Fma";
+  if (verbose) oss << (negate_product_ ? "<-a*b+c>" : "<a*b+c>");
+}
+
+uint64_t AxpyOp::Emit(VectorKernel &k) {
+  if (!IsScalarFactor()) return EmitFma(this, mode_, scalar_, negate_product_);
+  vAxpy op;
+  op.xd = xbuf_;
+  op.xn = rhs_->xbuf_;
+  op.xm = lhs_->xbuf_;
+  op.count = nd_.stride_back();
+  op.scalar = scalar_ ^ (negate_product_ ? 0x80000000u : 0u);
+  return vAxpy::Encode(insn_, V_AXPY, op);
+}
+
+NDObject *AxpyOp::Clone(CloneHelper &h) {
+  auto lhs = norm_.lhs_stuff_ == nullptr ? lhs_ : norm_.lhs_stuff_->lhs_;
+  auto rhs = norm_.rhs_stuff_ == nullptr ? rhs_ : norm_.rhs_stuff_->lhs_;
+  return new AxpyOp(h.GetClone(lhs), h.GetClone(rhs), scalar_, mode_, negate_product_);
+}
+
+void AxpyOp::Dump(bool verbose, std::ostringstream &oss) {
+  oss << "Fma";
+  if (!verbose) return;
+  oss << (negate_product_ ? "<-a*" : "<a*");
+  if (!IsScalarFactor()) oss << "b+";
+  DumpScalarCode(oss, scalar_, kFloat32);
+  oss << (IsScalarFactor() ? "+c>" : ">");
+}
+
 uint64_t BinaryOp::Emit(VectorKernel &k) {
   vBinary op;
   op.xd = xbuf_;
@@ -2532,34 +2583,6 @@ static void BinaryShapeProp(const IntArrayRef *lhs, const IntArrayRef *rhs, Shap
 void BinaryOp::ShapeProp(NDObject *op, int64_t &sym_dim_next) {
   return BinaryShapeProp(op->lhs_->shape_ref_, op->rhs_->shape_ref_, static_cast<BinaryOp *>(op)->norm_.shape_,
                          sym_dim_next);
-}
-
-uint64_t AxpyOp::Emit(VectorKernel &k) {
-  vAxpy op;
-  op.xd = xbuf_;
-  op.xn = lhs_->xbuf_;
-  op.xm = rhs_->xbuf_;
-  op.count = nd_.stride_back();
-  op.scalar = alpha_;
-  return vAxpy::Encode(insn_, V_AXPY, op);
-}
-
-NDObject *AxpyOp::Clone(CloneHelper &h) {
-  auto lhs = norm_.lhs_stuff_ == nullptr ? lhs_ : norm_.lhs_stuff_->lhs_;
-  auto rhs = norm_.rhs_stuff_ == nullptr ? rhs_ : norm_.rhs_stuff_->lhs_;
-  return new AxpyOp(h.GetClone(lhs), h.GetClone(rhs), alpha_);
-}
-
-void AxpyOp::Dump(bool verbose, std::ostringstream &oss) {
-  oss << "Axpy(";
-  DumpScalarCode(oss, alpha_, type_id_);
-  oss << ")";
-}
-
-void AxpyOp::Inspect(Inspector &sp) {
-  if (type_id_ != kFloat32 || lhs_->type_id_ != kFloat32 || rhs_->type_id_ != kFloat32) {
-    sp.Error("AxpyType") << "Axpy requires float32 inputs.\n";
-  }
 }
 
 uint64_t CompareOp::Emit(VectorKernel &k) {
