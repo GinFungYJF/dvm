@@ -167,19 +167,24 @@ def test_eager_split_load_reduce():
 
 @arg_mark(plat_marks=['platform_ascend910b'], level_mark='level0', card_mark='onecard', essential_mark='essential')
 @pytest.mark.gpu
-def test_eager_stop_fuse_reduce():
-    t = Tester("eager")
-    x0_a = np.random.normal(0, 0.1, [428, 16, 8]).astype(np.float32)
+@pytest.mark.parametrize('mode', ["eager", "eager:lazy"])
+@pytest.mark.parametrize('shape1, shape2, dims', [
+    ((428, 16, 8), (428, 16), (2,)),  # spec fused
+    ((16, 16, 8000), (16, 8000), (1,)),  # stop fuse
+])
+def test_eager_reduce_post_fusion(mode, shape1, shape2, dims):
+    t = Tester(mode)
+    x0_a = np.random.normal(0, 0.1, shape1).astype(np.float32)
     x0 = t.load(x0_a)
     x1 = t.abs(x0)
-    x2 = t.sum(x1, (2,), False)
+    x2 = t.sum(x1, dims, False)
     x3_a = np.random.normal(0, 0.1, (1,)).astype(np.float32)
     x3 = t.load(x3_a)
     x4 = t.mul(x2, x3)
-    x5_a = np.random.normal(0, 0.1, [428, 16]).astype(np.float32)
+    x5_a = np.random.normal(0, 0.1, shape2).astype(np.float32)
     x5 = t.load(x5_a)
     x6 = t.add(x5, x4)
-    y7_numpy = np.add(x5_a, np.multiply(np.sum(np.abs(x0_a), axis=(2,), keepdims=False), x3_a))
+    y7_numpy = np.add(x5_a, np.multiply(np.sum(np.abs(x0_a), axis=dims, keepdims=False), x3_a))
     y7 = t.store_expect(x6, y7_numpy)
     assert (t.run_check())
     t.reset()
@@ -656,10 +661,10 @@ def test_store_inplace():
     t = Tester("eager")
     a = np.random.normal(0, 0.1, [64, 128]).astype(np.float32)
     x0 = t.load(a)
-    x1 = t.sum(x0, (1,), True)
+    x1 = t.sum(x0, (0,), True)
     x2 = t.mul(x1, 0.5)
     x3 = t.add(x2, x2)
-    x4 = t.store_expect(x3, np.sum(a, axis=(1,), keepdims=True) * 0.5 * 2)
+    x4 = t.store_expect(x3, np.sum(a, axis=(0,), keepdims=True) * 0.5 * 2)
     t.set_store_inplace(x4)
     assert (t.run_check())
     addrs = set()

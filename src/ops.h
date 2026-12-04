@@ -1365,6 +1365,16 @@ class ReduceOp : public FlexOp {
   void UnsetCum() {
     if (!g_system.deterministic_) UnsetWs();
   }
+  void DimAffine() {
+    ndd_.dims = lhs_->nd_.dims();
+    if (int64_t in_size = lhs_->shape_ref_->size; in_size > 0) {
+      for (size_t i = 0; i < dims_ref_->size; ++i) {
+        auto axis = dims_ref_->data[i];
+        if (axis < 0) axis += in_size;
+        ndd_.dims[in_size - 1 - axis] = 1;
+      }
+    }
+  }
 
   static void TileCollect(NDObject *op, TileInfo &info);
   static void FoldProp(NDObject *op, PropRange &range);

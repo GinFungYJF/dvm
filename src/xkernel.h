@@ -327,8 +327,8 @@ class _SplitKernel : public VKernel {
   static void SetArea(NDObject *obj, int area_id) { obj->prop_id_ = area_id; }
   static void SetStore(NDObject *obj, NDObject *store) { obj->insn_ = reinterpret_cast<uint64_t *>(store); }
   static int GetStoreInplace(NDObject *store) { return store->reuse_dep_; }
-  static void SetStoreSize(NDObject *store, uint64_t size) { store->xbuf_ = size; }
-  static uint64_t GetStoreSize(NDObject *store) { return store->xbuf_; }
+  static void SetStoreSize(NDObject *store, uint64_t size) { store->io_reuse_mask_ = size; }
+  static uint64_t GetStoreSize(NDObject *store) { return store->io_reuse_mask_; }
   static NDAccess *GetRecentLoad(NDAccess *store) { return reinterpret_cast<NDAccess *>(store->addr_.reloc_); }
   static void SetRecentLoad(NDAccess *store, NDAccess *load) { store->addr_.reloc_ = reinterpret_cast<uint64_t *>(load); }
 
@@ -365,7 +365,8 @@ class _SplitKernel : public VKernel {
 
   void Split(NDObject *root, NDObject *dom, uint64_t pattern = 0);
   NDObject *Exchange(NDObject *input, int to_aid);
-  void BuildKernel(EagerVector *kernel, const EagerArea *area, WsAllocator *alloc);
+  bool SpecFuse(EagerArea *area);
+  void BuildKernel(EagerVector *kernel, const EagerArea *area, WsAllocator *ws_alloc);
   void RelocBinds();
 
   std::vector<std::pair<EagerArea *, EagerArea *>> areas_;

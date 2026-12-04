@@ -305,6 +305,8 @@ class VectorKernel : public VKernel {
   void ApplyTiling(const TileUpdate &update);
   void AlignSimd(int64_t tile_size_limit);
 
+  static int64_t PreTileSizeLimit(const std::vector<NDObject *> &objects); // side-effect: xbuf_
+
  protected:
   void TileProp(const TileParam &tp) {
     for (auto op : objects_) {

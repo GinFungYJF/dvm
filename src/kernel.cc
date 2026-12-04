@@ -1272,6 +1272,7 @@ void VectorKernel::Dump(std::ostringstream &oss, const std::string &indent, bool
   } while (0)
 #define OP_LIVE(op) (op->xbuf_)
 #define OP_LIVE_D(op) (op->xbuf_ == 1)
+#define OP_LIVE_S(op) (op->xbuf_ == 2)
 
 static inline bool RhsInplaceCheck(NDObject *obj) { return obj->MetaFlags() & ObjectMeta::kRhsReuse; }
 
@@ -1450,15 +1451,7 @@ int64_t VectorKernel::Analyze() {
         if (op->flags_ & OBJ_FLAG_XOUT) {
           auto xout = static_cast<CustomOp *>(op)->xout_;
           for (int i = 0; i < xout->out_num; ++i) {
-            bool is_static = false;
-            for (size_t j = load_num_; j < static_ops_.size(); ++j) {
-              if (xout->data[i] == static_ops_[j]->lhs_) {
-                is_static = true;
-                static_ops_[j]->first_def_ = op->index_; // extend live
-                break;
-              }
-            }
-            if (!is_static) flex_live++;
+            if (!OP_LIVE_S(xout->data[i])) flex_live++;
           }
         }
         if (flex_live + ws_num > live_peak) {
@@ -1549,6 +1542,160 @@ int64_t VectorKernel::TileSizeLimit(int64_t live_peak) {
   }
   return xbuf_mem_size * tile_space / peak_size;
 #endif // DVM_ARCH_GPU
+}
+
+int64_t VectorKernel::PreTileSizeLimit(const std::vector<NDObject *> &objects) {
+  for (auto op : objects) {
+    OP_KILL(op);
+  }
+#ifdef DVM_ARCH_GPU
+  int cur_live = 0;
+  int peak_live = 0;
+  int max_type = 0;
+  for (auto it = objects.rbegin(); it != objects.rend(); ++it) {
+    auto op = *it;
+    if (!op->xbuf_ && !op->IsStore()) {
+      continue;
+    }
+    if (op->type_id_ > max_type) {
+      max_type = op->type_id_;
+    }
+    if (auto lhs = op->lhs_) {
+      if (!OP_LIVE(lhs)) {
+        OP_GEN_D(lhs);
+        cur_live++;
+      }
+      if (auto rhs = op->rhs_) {
+        if (!OP_LIVE(rhs)) {
+          OP_GEN_D(rhs);
+          cur_live++;
+        }
+        if (op->flags_ & OBJ_FLAG_XHS) {
+          auto xhs = static_cast<FlexOp *>(op)->xhs_;
+          for (int i = 0; i < xhs->in_num; ++i) {
+            if (auto in = xhs->data[i]; !OP_LIVE(in)) {
+              OP_GEN_D(in);
+              cur_live++;
+            }
+          }
+        }
+      }
+    }
+    int peak = cur_live;
+    if (op->flags_ & OBJ_FLAG_WORKSPACE) {
+      peak += static_cast<FlexOp *>(op)->ws_num_;
+    }
+    if (peak > peak_live) {
+      peak_live = peak;
+    }
+    OP_KILL(op);
+    if (!op->IsStore() && op->obj_id_ != kReduce) {
+      cur_live--;
+    }
+  }
+  int64_t xbuf_mem_size = g_system.LocalMemSize() - g_system.UbWorkspaceSize() - gpu::kGpuXbufReserved;
+  return peak_live ? xbuf_mem_size / (ITEM_SIZE[max_type] * peak_live) : xbuf_mem_size;
+#else
+  constexpr int REUSE_REJECT = -1;
+  constexpr int REUSE_READY = 0;
+  constexpr int REUSE_SUCC = 1;
+
+  auto LivenessEnd = [](NDObject *op, NDObject *end) {
+    if (end->IsSimd() && !OP_LIVE(end)) {
+      OP_GEN_D(end);
+      return true;
+    }
+    return false;
+  };
+  int max_type = 0;
+  int64_t peak_size = 0;
+  int cur_live = 0;
+  int live_peak = 0;
+  for (auto it = objects.rbegin(); it != objects.rend(); ++it) {
+    auto op = *it;
+    if (op->type_id_ > max_type) {
+      max_type = op->type_id_;
+    }
+    if (!op->IsSimd()) {
+      if (op->IsStore()) {
+        OP_GEN_S(op->lhs_);
+      }
+      peak_size += ITEM_SIZE[op->type_id_];
+      continue;
+    }
+    if (!OP_LIVE(op)) {
+      continue;
+    }
+    int reuse_flag = OP_LIVE_D(op) ? REUSE_READY : REUSE_REJECT;
+    if (!(op->flags_ & (OBJ_FLAG_WORKSPACE | OBJ_FLAG_XHS | OBJ_FLAG_XOUT))) {
+      if (auto kill = op->lhs_; kill && LivenessEnd(op, kill)) {
+        if (reuse_flag == REUSE_READY && LhsInplaceCheck(op)) {
+          reuse_flag = REUSE_SUCC;
+        } else {
+          cur_live++;
+        }
+      }
+      if (auto kill = op->rhs_; kill && LivenessEnd(op, kill)) {
+        if (reuse_flag == REUSE_READY && RhsInplaceCheck(op)) {
+          reuse_flag = REUSE_SUCC;
+        } else {
+          cur_live++;
+        }
+      }
+      if (cur_live > live_peak) {
+        live_peak = cur_live;
+      }
+    } else {
+      auto flex = static_cast<FlexOp *>(op);
+      int ws_num = flex->ws_num_;
+      if (auto kill = op->lhs_; kill && LivenessEnd(op, kill)) {
+        if (reuse_flag == REUSE_READY && LhsInplaceCheck(op)) {
+          reuse_flag = REUSE_SUCC;
+        } else {
+          if (op->flags_ & OBJ_FLAG_FLEX_INPL_WS) {
+            ws_num--;
+          }
+          cur_live++;
+        }
+      }
+      if (auto kill = op->rhs_; kill && LivenessEnd(op, kill)) {
+        if (reuse_flag == REUSE_READY && RhsInplaceCheck(op)) {
+          reuse_flag = REUSE_SUCC;
+        } else {
+          if ((op->flags_ & (OBJ_FLAG_FLEX_INPL_WS | OBJ_FLAG_FLEX_REUSE_WS)) == OBJ_FLAG_FLEX_INPL_WS) {
+            ws_num--;
+          }
+          cur_live++;
+        }
+      }
+      if (op->flags_ & OBJ_FLAG_XHS) {
+        auto xhs = static_cast<FlexOp *>(op)->xhs_;
+        for (int i = 0; i < xhs->in_num; ++i) {
+          if (LivenessEnd(op, xhs->data[i])) {
+            cur_live++;
+          }
+        }
+      }
+      int flex_live = cur_live;
+      if (op->flags_ & OBJ_FLAG_XOUT) {
+        auto xout = static_cast<CustomOp *>(op)->xout_;
+        for (int i = 0; i < xout->out_num; ++i) {
+          if (!OP_LIVE_S(xout->data[i])) flex_live++;
+        }
+      }
+      if (flex_live + ws_num > live_peak) {
+        live_peak = flex_live + ws_num;
+      }
+    }  // end flexop
+    if (reuse_flag == REUSE_READY) {
+      cur_live--;
+    }
+    OP_KILL(op);
+  }
+  int64_t code_reserved = (objects.size() * V_INSN_SIZE_MAX + 1023ul) & ~511ul;  // 512B align
+  int64_t xbuf_mem_size = g_system.LocalMemSize() - g_system.UbWorkspaceSize() - code_reserved;
+  return live_peak ? xbuf_mem_size / (peak_size + ITEM_SIZE[max_type] * live_peak) : xbuf_mem_size;
+#endif
 }
 
 void VKernelS::StaticInit(const std::vector<NDObject *> &objects) {
