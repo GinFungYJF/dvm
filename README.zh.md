@@ -161,8 +161,18 @@ C++ 应用需包含 DVM 头文件并链接 `libdvm.a`，具体见 [C++ 示例](e
 - [知识库](.agents/knowledge/README.md) — API、融合规则、优化方法和调试输出
 - [示例](examples) — Python Kernel 与 C++ 集成
 - [C++ API](include/dvm.h) · [Python API](python/dvm/_dvm_py.pyi) — 接口定义
-- [社区贡献](CONTRIBUTING.zh.md) — 开发环境、测试、PR 提交与评审
+- [社区贡献](CONTRIBUTING.zh.md) — 开发环境、测试、PR 提交与评审，以及[技术治理](CONTRIBUTING.zh.md#技术治理)
 - [版本说明](RELEASE.md) — 版本变更记录
+
+---
+
+## 版本发布
+
+DVM 的发布计划为每季度一个稳定版。维护者从 `master` 选定提交，建立 `rX.Y` 版本分支，并按需将重要修复移植到该分支。[版本分支](https://github.com/mindspore-ai/dvm/branches)
+
+候选提交通过规定的 CI 检查和受影响后端的回归测试，且阻碍发布的缺陷均已修复后，维护者批准发布。
+
+维护者在[版本说明](RELEASE.md)中记录实际发布的提交和主要变更。发布预编译 wheel 时，逐个列出下载链接和实测环境。`torch_dvm` 跟进的 PyTorch 版本范围见 [PyTorch 维护承诺](CONTRIBUTING.zh.md#pytorch-维护承诺)。
 
 ---
 

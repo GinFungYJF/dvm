@@ -172,8 +172,22 @@ DVM integrates with PyTorch through the standalone `torch_dvm` wheel or through 
 - [Knowledge Base](.agents/knowledge/README.md) — APIs, fusion rules, optimization methods, and debug output (Chinese)
 - [Examples](examples) — Python kernels and C++ integration
 - [C++ API](include/dvm.h) · [Python API](python/dvm/_dvm_py.pyi) — Interface definitions
-- [Contributing](CONTRIBUTING.md) — Development setup, testing, pull requests, and review
+- [Contributing](CONTRIBUTING.md) — Development setup, testing, pull requests, reviews, and [technical governance](CONTRIBUTING.md#technical-governance)
 - [Release Notes](RELEASE.md) — Version history
+
+---
+
+## Releases
+
+DVM schedules one stable release per quarter. Maintainers create each `rX.Y` release branch from a selected
+`master` commit and backport important fixes to that branch as needed. [Release branches](https://github.com/mindspore-ai/dvm/branches)
+
+Maintainers approve a release once the candidate commit has passed the required CI checks and regression tests for
+the affected backends, and all release-blocking defects have been resolved.
+
+Maintainers record the released commit and main changes in the [release notes](RELEASE.md). For each prebuilt wheel
+they publish, they list its download link and tested configurations. For the PyTorch versions `torch_dvm` targets,
+see the [PyTorch maintenance commitment](CONTRIBUTING.md#pytorch-maintenance-commitment).
 
 ---
 

@@ -231,6 +231,34 @@ see the [TorchNPU integration guide](docs/pytorch.md).
 Track reproducible defects and cross-PR problems in issues. Include environment details, minimal reproductions, and
 sanitized logs. Record the root cause, affected and fixed versions, and regression results in the original issue.
 
+### PyTorch maintenance commitment
+
+DVM maintainers commit to maintaining the project and supporting its users for at least 12 months from the date of
+its PyTorch Ecosystem application. As PyTorch publishes new stable releases, the maintainers will update the CUDA
+extension `torch_dvm` to support the two most recent stable PyTorch releases.
+
+Track each new stable PyTorch release in an issue or PR. For each of the two target versions, install the matching
+`torch_dvm` wheel and run `python -m pytest torch/tests -q` from the repository root on a supported NVIDIA GPU.
+Record the DVM commit, Python, PyTorch and CUDA versions, GPU model, and wheel installation result. Report how many
+tests passed, failed or were skipped. Link the results from the [release notes](RELEASE.md) and identify configurations
+that still need validation.
+
+## Technical governance
+
+DVM maintainers decide the project's technical direction and what goes into each release. For a change to a
+particular part of the repository, [CODEOWNERS](CODEOWNERS) identifies whom to ask for review. Routine changes
+follow the [CI, review, and merge process](#ci-review-and-merge).
+
+Anyone can propose a major design change in a public RFC. If contributors and reviewers disagree, summarize the
+alternatives in the RFC and ask the maintainers to decide. The author can also bring the proposal to the core team's
+RFC review, held every two weeks. Maintainers seek consensus and record their decision and rationale in the RFC.
+If they defer the decision, they record the open questions. [RFC template](.github/ISSUE_TEMPLATE/003-RFC.yml)
+
+Any contributor can propose a maintainer change in a PR that updates `CODEOWNERS`. For a nomination, describe the
+candidate's contributions, review work and the paths they would own. GitHub requires code owners to have write
+access to the repository. When handing over a path, update its owner. When someone steps down from all maintainer
+roles, also add them to the retired committers list. Current maintainers review the PR.
+
 ## License
 
 Contributions are made under the repository's [Apache 2.0 license](LICENSE). Preserve required attribution and license
