@@ -1325,17 +1325,42 @@ VfFusionCompiler::FunctionMap VfFusionCompiler::CompileAndRegister(const std::ve
     DvmException("cannot create VF JIT cache directory");
   }
 
-  const auto prefix = cache_root / registration_namespace;
-  const auto cce_path = prefix.string() + ".cce";
-  const auto bin_path = prefix.string() + ".o";
+  struct TempDirGuard {
+    std::filesystem::path dir;
+    ~TempDirGuard() {
+      if (!dir.empty()) {
+        std::error_code ec;
+        std::filesystem::remove_all(dir, ec);
+      }
+    }
+  };
+
+  std::string tmp_dir_template = (cache_root / ("." + registration_namespace + ".XXXXXX")).string();
+  char *tmp_dir_cstr = mkdtemp(tmp_dir_template.data());
+  if (tmp_dir_cstr == nullptr) {
+    DvmException("cannot create VF JIT temporary directory");
+  }
+  TempDirGuard tmp_dir_guard{std::filesystem::path(tmp_dir_cstr)};
+
+  const auto tmp_prefix = tmp_dir_guard.dir / registration_namespace;
+  const auto tmp_cce_path = tmp_prefix.string() + ".cce";
+  const auto tmp_bin_path = tmp_prefix.string() + ".o";
   const bool use_hpdiv = std::any_of(partitions.begin(), partitions.end(), HasHpDiv);
   const auto source = is_bundle ? BuildVfBundleCceSource(units, registration_namespace, use_hpdiv)
                                 : BuildVfCceSource(*units.front().partition, units.front().nspace);
-  if (!WriteFile(cce_path, source)) {
+  if (!WriteFile(tmp_cce_path, source)) {
     DvmException("cannot write VF JIT source files");
   }
-  CompileVfSource(cce_path, bin_path, use_hpdiv);
-  g_system.RegCustom(registration_namespace, bin_path);
+  CompileVfSource(tmp_cce_path, tmp_bin_path, use_hpdiv);
+  g_system.RegCustom(registration_namespace, tmp_bin_path);
+
+  const auto prefix = cache_root / registration_namespace;
+  const auto cce_path = prefix.string() + ".cce";
+  const auto bin_path = prefix.string() + ".o";
+  std::filesystem::rename(tmp_cce_path, cce_path, fs_error);
+  fs_error.clear();
+  std::filesystem::rename(tmp_bin_path, bin_path, fs_error);
+
   cache.insert(cache_key);
   return ResolveFunctions(units, registration_namespace);
 }
