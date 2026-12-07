@@ -21,6 +21,27 @@ requests to keep design discussions, review decisions, and validation results av
 If you are unsure where a change belongs, describe it in an issue and refer to [CODEOWNERS](CODEOWNERS).
 Keep discussion respectful, respond to technical feedback, and record decisions in the issue or PR.
 
+## Important Notes
+As a just-in-time (JIT) compiler, the performance of the code generator (CodeGen) is the most critical metric for DVM.
+To ensure efficient real-time CodeGen capabilities, please adhere to the following principles:
+
+- Prioritize simplicity: Write concise, straightforward code. Avoid unnecessary complexity or "showing off" technical
+  tricks; ievery line of code should be well-justified. Do not over-engineer for extensibility.
+- Avoid dynamic heap allocation: Except for performance-insensitive tasks—such as `das`, `dump`, or `inspect`. refrain
+  from triggering dynamic heap allocations within function scopes. This includes avoiding the use of standard library
+ containers (e.g., `std::vector`) as local variables if they involve heap allocation.
+- Separate core functionality from debugging/diagnostics:
+ 1. DVM does not perform additional validation for invalid graph inputs; such validation must be handled by the upstream
+    integration layers (e.g., graph fusion frameworks or custom operator integration layers).
+ 2. For invalid CodeGen inputs (such as invalid shape information), avoid performing dynamic checks during the CodeGen
+    process itself. Instead, use the `inspect` mechanism to proactively identify and locate such issues.
+- Keep CI test cases concise and efficient: Given that the combinatorial space of shapes, data types, and computation types
+  is astronomically large, do not attempt to include every possible combination in your test cases. Instead, use a
+  cross-coverage approach aligned with the functional implementation logic.
+- The use of AI agent tools is permitted, provided that you fully understand every line of code generated and ensure it
+  complies with the principles above. In practice, code or test cases generated directly by AI usually require significant
+  refinement and optimization to meet these requirements.
+
 ## Prepare your development environment
 
 Fork [DVM on GitHub](https://github.com/mindspore-ai/dvm), replace `YOUR_GITHUB_USERNAME` below, and create a branch
