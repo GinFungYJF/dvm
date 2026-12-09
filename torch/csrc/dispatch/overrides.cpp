@@ -17,14 +17,18 @@
 
 #include <ATen/core/boxing/KernelFunction.h>
 #include <ATen/core/dispatch/Dispatcher.h>
+#include <ATen/ops/as_strided_ops.h>
 #include <ATen/ops/result_type.h>
-#include <c10/util/Exception.h>
+#include <ATen/ops/t_ops.h>
+#include <ATen/ops/transpose_ops.h>
+#include <ATen/ops/view_ops.h>
 
+#include <memory>
 #include <optional>
 #include <string>
 #include <unordered_map>
 #include <unordered_set>
-#include <vector>
+#include <utility>
 
 #include "adapter/adapter.h"
 #include "dispatch/registry.h"
@@ -65,9 +69,6 @@ class NativeKernelScope {
 struct Slot {
   std::optional<c10::OperatorHandle> handle;
   c10::KernelFunction original;
-  bool captured{false};
-
-  bool Callable() const { return captured && original.isValid(); }
 };
 
 std::unordered_map<std::string, Slot> &Slots() {
@@ -88,8 +89,7 @@ bool CaptureInto(const OpKey &key, Slot *out) {
   }
   out->handle = *found;
   out->original = found->lookup(BackendKeySet());
-  out->captured = out->original.isValid();
-  return out->captured;
+  return out->original.isValid();
 }
 
 /**
@@ -170,27 +170,6 @@ bool NameMatches(const std::unordered_set<std::string> &set, const std::string &
   }
   const size_t sep = qualified.rfind("::");
   return sep != std::string::npos && set.count(qualified.substr(sep + 2)) != 0;
-}
-
-/**
- * Full-coverage guard.
- *
- * Any non-fusible op must materialise the graph before it runs, otherwise it
- * reads uncomputed memory.
- */
-void GenericGuard(const c10::OperatorHandle &op, c10::Stack *stack) {
-  const auto &name = op.schema().operator_name();
-  std::string key = name.overload_name.empty() ? name.name : name.name + "." + name.overload_name;
-  auto &slots = Slots();
-  auto it = slots.find(key);
-  TORCH_CHECK(it != slots.end() && it->second.Callable(), "torch_dvm: no captured kernel for ", key);
-  // Unconditional flush. A collective whose boundary depended on local graph
-  // state would desynchronise the ranks, so this must not test "has pending".
-  if (FusionActive()) {
-    GraphManager::Instance().Flush(FlushReason::kNonFusibleOp);
-  }
-  NativeKernelScope native_scope;
-  it->second.original.callBoxed(op, BackendKeySet(), stack);
 }
 
 }  // namespace
@@ -873,6 +852,63 @@ void InstallFusibleWrappers() {
 
 #undef DVM_TORCH_REGISTER_UNARY
 
+// Each guard owns the native kernel captured before installing its override.
+// Flush even at collective boundaries where ranks can have different pending work.
+class BoxedGuard : public c10::OperatorKernel {
+ public:
+  explicit BoxedGuard(const c10::KernelFunction &original) : original_(original) {}
+
+  void operator()(const c10::OperatorHandle &op, c10::DispatchKeySet, c10::Stack *stack) {
+    FlushForFallback(FlushReason::kNonFusibleOp);
+    NativeKernelScope native_scope;
+    original_.callBoxed(op, BackendKeySet(), stack);
+  }
+
+ private:
+  c10::KernelFunction original_;
+};
+
+template <typename Schema>
+class ViewGuard;
+
+template <typename Ret, typename... Args>
+class ViewGuard<Ret(Args...)> : public c10::OperatorKernel {
+ public:
+  explicit ViewGuard(const Slot &slot) : slot_(slot) {}
+
+  Ret operator()(Args... args) {
+    FlushForFallback(FlushReason::kNonFusibleOp);
+    NativeKernelScope native_scope;
+    return slot_.original.call<Ret, Args...>(*slot_.handle, BackendKeySet(), std::forward<Args>(args)...);
+  }
+
+ private:
+  Slot slot_;
+};
+
+template <typename Op>
+c10::KernelFunction MakeViewGuard(const Slot &slot) {
+  using Guard = ViewGuard<typename Op::schema>;
+  return c10::KernelFunction::makeFromUnboxedFunctor<false, Guard>(std::make_unique<Guard>(slot));
+}
+
+c10::KernelFunction MakeCoverageGuard(const std::string &name, const Slot &slot) {
+  // Use ATen's unboxed signatures for frequent metadata-only views.
+  if (name == "aten::as_strided") {
+    return MakeViewGuard<at::_ops::as_strided>(slot);
+  }
+  if (name == "aten::view") {
+    return MakeViewGuard<at::_ops::view>(slot);
+  }
+  if (name == "aten::t") {
+    return MakeViewGuard<at::_ops::t>(slot);
+  }
+  if (name == "aten::transpose.int") {
+    return MakeViewGuard<at::_ops::transpose_int>(slot);
+  }
+  return c10::KernelFunction::makeFromBoxedFunctor(std::make_unique<BoxedGuard>(slot.original));
+}
+
 /**
  * Register a guard on every remaining CUDA op.
  *
@@ -887,12 +923,13 @@ void InstallCoverageGuards() {
   // CompositeExplicitAutograd alias key. Enumerating the CUDA key alone misses
   // it, and a missed op silently reads uncomputed memory. Registering our guard
   // on the CUDA key still wins, because a backend key outranks an alias key.
-  auto names = dispatcher.getRegistrationsForDispatchKey(kBackend);
+  auto cuda = dispatcher.getRegistrationsForDispatchKey(kBackend);
   auto composite =
       dispatcher.getRegistrationsForDispatchKey(c10::DispatchKey::CompositeExplicitAutograd);
-  names.insert(names.end(), composite.begin(), composite.end());
+  std::unordered_set<c10::OperatorName> names(cuda.begin(), cuda.end());
+  names.insert(composite.begin(), composite.end());
 
-  auto &slots = Slots();
+  const auto &slots = Slots();
   for (const auto &name : names) {
     OpKey key{name.name, name.overload_name};
     // aten covers elementwise work; the two collective namespaces carry tensors
@@ -912,13 +949,9 @@ void InstallCoverageGuards() {
     if (!CaptureInto(key, &slot)) {
       continue;
     }
-    auto found = dispatcher.findOp(name);
-    if (!found.has_value()) {
-      continue;
-    }
     // An op with no Tensor argument cannot consume a pending value.
     bool has_tensor_arg = false;
-    for (const auto &arg : found->schema().arguments()) {
+    for (const auto &arg : slot.handle->schema().arguments()) {
       const auto &type = arg.type();
       if (type->kind() == c10::TypeKind::TensorType) {
         has_tensor_arg = true;
@@ -935,10 +968,8 @@ void InstallCoverageGuards() {
     if (!has_tensor_arg) {
       continue;
     }
-    slots[text] = slot;
     GetRegistry().handles.push_back(dispatcher.registerImpl(
-        name, kBackend, c10::KernelFunction::makeFromBoxedFunction<&GenericGuard>(), std::nullopt,
-        nullptr, "torch_dvm-guard"));
+        name, kBackend, MakeCoverageGuard(text, slot), std::nullopt, nullptr, "torch_dvm-guard"));
     ++GetRegistry().guarded;
   }
 }
