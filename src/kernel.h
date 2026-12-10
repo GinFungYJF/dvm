@@ -119,6 +119,7 @@ class VectorKernel : public VKernel {
 
   void BuildDomain();
   void PrepareTiling();
+  void RequireSimt() { flags_ |= K_FLAG_SIMT; }
 
   uint8_t *DoCodeGen(uint64_t core_limit, uint8_t *code_ptr, uint64_t code_reserve);
   uint64_t DoCodeGenInner(uint64_t core_limit) {

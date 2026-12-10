@@ -127,6 +127,7 @@ def test_gather_load_round_tile(src_shape, index_np, axis, out_shape, dtype, til
 @pytest.mark.skipif(dvm.Device.arch() != "AscendC310", reason="GatherLoad requires C310")
 @pytest.mark.parametrize("dtype, src_shape, index", [
     (np.float32, (7, 8), np.arange(8192, dtype=np.int32) % 7),
+    (np.float32, (7, 2048), np.arange(2048, dtype=np.int32) % 7),
     (np.float16, (3, 7, 25), [0, -1, 7, -8, 2]),
     (np.float32, (3, 7, 512), [0, -1, 7, -8, 2]),
 ])
@@ -196,3 +197,26 @@ def test_gather_dynamic_source_and_index_shapes(mode):
         t.run()
         expected = np.take(src, index, axis=0) if mode else np.take_along_axis(src, index, axis=0)
         assert t.check(output, expected + 1)
+
+
+@pytest.mark.skipif(dvm.Device.arch() != "AscendC310", reason="GatherLoad requires C310")
+@pytest.mark.parametrize("mode, dtype, src_shape, index_shape", [
+    (0, np.float16, (2, 257, 33), (2, 32769, 33)),
+    (1, np.float32, (32, 4096, 1), (32769,)),
+])
+def test_gather_large_index_batches(mode, dtype, src_shape, index_shape):
+    t = Tester()
+    t.set_passes("ReorderLoad")
+    src = (np.arange(np.prod(src_shape)) % 29 - 14).astype(dtype).reshape(src_shape)
+    size = src_shape[1]
+    index = np.resize(np.array([-size - 1, -size, -1, 0, size - 1, size], np.int32), index_shape)
+    valid = (index >= -size) & (index < size)
+    safe = np.where(valid, index, 0)
+    if mode:
+        expected = np.take(src, safe, axis=1) * valid[:, None]
+    else:
+        expected = np.take_along_axis(src, safe, axis=1) * valid
+    y = t.gather_load(src, t.global_access(index), axis=1, gather_mode=mode)
+    t.store_expect(t.add(y, 1), expected + 1, 0)
+    for _ in range(2):
+        assert t.run_check()

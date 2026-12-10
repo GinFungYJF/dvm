@@ -1316,13 +1316,10 @@ void VectorKernel::PrepareTiling() {
     op->TileCollect(tile_info_);
   }
   local_mem_size_ = g_system.LocalMemSize() - g_system.UbWorkspaceSize() - tile_info_.ext_ws;
-  if (g_system.Arch() == AiCoreArch::kAiCore_C310) {
-    if (tile_info_.flags & ObjectMeta::kSimt) {
-      flags_ |= K_FLAG_SIMT;
-      local_mem_size_ -= g_system.SimtWorkspace();
-    } else {
-      flags_ &= ~K_FLAG_SIMT;
-    }
+  // Budget for possible SIMT fallback. Emit records the actual launch requirement.
+  flags_ &= ~K_FLAG_SIMT;
+  if (g_system.Arch() == AiCoreArch::kAiCore_C310 && (tile_info_.flags & ObjectMeta::kSimt)) {
+    local_mem_size_ -= g_system.SimtWorkspace();
   }
   align_space_ = 1;
   for (int i = 0; i < tile_info_.lead_depth; ++i) {

@@ -1176,15 +1176,7 @@ void NDGatherLoad::TileCollect(NDObject *op, TileInfo &info) {
   if (gather->inner_depth_) {
     info.lead_depth = std::min(info.lead_depth, gather->inner_depth_);
   }
-  constexpr uint64_t reserve_limit = 64 * 1024;
-  constexpr uint64_t index_reserve = 64;
-  const uint64_t src = gather->gather_dim_size_ * gather->inner_size_ * ITEM_SIZE[op->type_id_];
-  const uint64_t indices = gather->gather_size_ *
-    (gather->gather_mode_ == vGatherLoad::kSliceGather ? 1 : gather->inner_size_);
-  const uint64_t index_bytes = RoundUp(std::min(indices, index_reserve) * sizeof(int32_t), 32ul);
-  info.ext_ws = std::max(info.ext_ws,
-    static_cast<uint32_t>(std::min(RoundUp(src, 32ul) + index_bytes, reserve_limit)));
-  info.event_reserve = std::max(info.event_reserve, 1u);
+  info.event_reserve = std::max(info.event_reserve, 2u);
 }
 
 void NDGatherLoad::FoldProp(NDObject *op, PropRange &range) {
@@ -1262,9 +1254,11 @@ void NDGatherLoad::Plan(const VectorKernel &k, vGatherLoad &op) {
   const uint64_t tile_size = op.body_iter * op.iter_size;
   const bool slice = gather_mode_ == vGatherLoad::kSliceGather;
   // Like ViewLoadX, rely on ReorderLoad and borrow the space after static buffers.
-  // C310's upper bound excludes the system and SIMT reservations.
   const uint64_t ws = GetDynXBufBegin(k, this);
-  const uint64_t ws_end = k.local_mem_size_ + k.tile_info_.ext_ws;
+  // A single Gather can reuse the SIMT reservation if a SIMD strategy wins.
+  auto other_gather = [this](const NDObject *load) { return load != this && load->obj_id_ == kGatherLoad; };
+  const bool single_gather = std::none_of(k.static_ops_.begin(), k.static_ops_.begin() + k.load_num_, other_gather);
+  const uint64_t ws_end = k.local_mem_size_ + (single_gather ? g_system.SimtWorkspace() : 0);
   if (ws + 32 > ws_end) return;
   const uint64_t bytes = ws_end - ws;
 
@@ -1276,6 +1270,10 @@ void NDGatherLoad::Plan(const VectorKernel &k, vGatherLoad &op) {
   const uint64_t source_bytes = RoundUp(gather_dim_size_ * inner_size_ * item_size, 32ul);
   const uint64_t per_outer = gather_size_ * inner_size_;
   const uint64_t full = tile_size / per_outer;
+  // Both SIMD paths restart index DMA at each outer boundary. On C310, SIMT
+  // wins for repeated short batches even when the workspace is large.
+  if (per_outer <= 256 && full >= 8) return;
+
   const uint64_t tail = tile_size % per_outer;
   const uint64_t full_indices = slice ? gather_size_ : per_outer;
   const uint64_t tail_indices = slice ? CeilDiv(tail, inner_size_) : tail;
@@ -1284,9 +1282,14 @@ void NDGatherLoad::Plan(const VectorKernel &k, vGatherLoad &op) {
   };
   // 4 bytes per logical index is common to all three scores.
   uint64_t best_cost = 32 * tile_size;
+  constexpr uint64_t min_workspace_bytes = 64 * 1024;
   constexpr uint64_t min_index_bytes = 32 * 1024;
-  if (bytes >= source_bytes + min_index_bytes) {
-    const uint64_t capacity = (bytes - source_bytes) / 32 * 8;
+  const uint64_t budget = std::max(min_workspace_bytes, source_bytes + min_index_bytes);
+  // Slice needs only one index per row. Allow smaller buffers when the entire batch fits.
+  const uint64_t index_bytes = RoundUp((full ? full_indices : tail_indices) * sizeof(int32_t), 32ul);
+  if (ws + budget <= k.local_mem_size_ || (slice && bytes >= source_bytes + 2 * index_bytes)) {
+    // Two index buffers, each with a 32-byte aligned start and size.
+    const uint64_t capacity = (bytes - source_bytes) / 64 * 8;
     const uint64_t outers = full + (tail != 0);
     const uint64_t cost = outers * (source_bytes + 32) + 32 * batches(capacity);
     if (cost <= best_cost) {
@@ -1309,6 +1312,9 @@ uint64_t NDGatherLoad::Emit(VectorKernel &k) {
   ASSERT(k.shard_ == nullptr);
   vGatherLoad op{};
   Plan(k, op);
+  if (op.strategy == vGatherLoad::kSimt) {
+    k.RequireSimt();
+  }
   DimArray round_tile;
   BuildRoundTile(k, ndd_, (flags_ & OBJ_FLAG_LOAD_SHARD_ROUND) != 0, round_tile);
   uint64_t rounds[2];
