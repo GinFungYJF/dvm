@@ -149,10 +149,34 @@ def check_scalar_fma(packed):
         assert torch.equal(got.view(torch.int32), want.view(torch.int32))
 
 
+def check_transposed_add(packed):
+    for dtype, batch in ((torch.float32, 2), (torch.float16, 1)):
+        target = torch.randn(2, 8, 512, 512, dtype=dtype, device="cuda")
+        source = torch.randn(batch, 512, 512, 8, device="cuda")
+        rhs = source.permute(0, 3, 1, 2)
+        same_shape_dense = source.view(rhs.shape)
+        expected = target.clone().add_(rhs)
+        with torch.no_grad():
+            version = target._version
+            actual, kernels = profile(lambda: target.add_(rhs), target.flatten()[:32])
+        assert actual is target and target._version == version + 1
+        assert torch.equal(actual, expected)
+        assert len(kernels) == 1 and "dvm_vm_gpu" in kernels[0]
+        assert ("dvm_vm_gpu_transposed_add" in kernels[0]) == packed
+        source.data.neg_()
+        expected.add_(rhs)
+        with fused():
+            target.add_(rhs)
+            dense_read = same_shape_dense * 2
+        assert torch.equal(target, expected)
+        assert torch.equal(dense_read, same_shape_dense * 2)
+
+
 def run_cases(setting):
     torch_dvm.disable()
     with torch.cuda.stream(torch.cuda.Stream()):
         check_scalar_fma(setting != "0")
+        check_transposed_add(setting != "0")
         if setting == "1":
             return
         check_gelu_training(setting != "0")

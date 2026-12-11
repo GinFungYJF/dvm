@@ -105,8 +105,22 @@ Fusible operators with handwritten unboxed wrappers:
 `sqrt` `rsqrt` `abs` `exp` `log` `reciprocal` `sigmoid` `tanh` `clamp` `round` `floor`
 `ceil` `trunc` `sum` `mean` `native_dropout_backward` `tanh_backward`, plus `add_` `sub_` `mul_` `div_` `relu_`.
 
+Out-of-place `add` and `mul` can combine a contiguous FP16 tensor and a contiguous FP32 tensor
+on the same CUDA device. For nonempty inputs with at least one dimension each, the fused operation
+computes and returns FP32. Tensor `add` requires a pending producer. An adjacent `.half()` or
+`.float()` can join the same graph and preserves PyTorch's rounding at the cast.
+
+For a contiguous CUDA FP16 tensor, `x.float().softmax(-1)` can use PyTorch's native mixed-type
+softmax to produce FP32 probabilities. Its backward kernel can also write the FP16 gradient
+directly. Each rewrite requires a temporary FP32 intermediate, at least 4,194,304 elements,
+and a last dimension of at most 1,024. Retained intermediates and their views keep their
+original values. In `torch_dvm.stats()`, `softmax_casts_forward` and `softmax_casts_backward`
+count the eliminated casts. Use `disable_ops=softmax` to disable both rewrites.
+
 Other ATen operators use a generic guard: **flush first, then forward to the original
 kernel captured before registration**.
+
+Call `torch_dvm.flush()` before passing a pending tensor's data pointer to an external CUDA kernel.
 
 ## Performance
 

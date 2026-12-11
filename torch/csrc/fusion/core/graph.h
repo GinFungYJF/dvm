@@ -21,6 +21,7 @@
 #include <dvm.h>
 
 #include <array>
+#include <functional>
 #include <map>
 #include <memory>
 #include <mutex>
@@ -45,12 +46,22 @@ struct Stats {
   size_t launch_us{0};
   size_t bails{0};
   size_t stores_skipped{0};
+  size_t softmax_casts_forward{0};
+  size_t softmax_casts_backward{0};
   std::array<size_t, static_cast<size_t>(FlushReason::kNumReasons)> by_reason{};
   std::map<size_t, size_t> graph_size_histogram;
 
   void Reset();
   std::string ToString() const;
 };
+
+/**
+ * @brief True when the VM graph or a deferred native producer has pending output.
+ *
+ * The atomic flag lets per-op flush checks skip the manager lock when nothing
+ * is pending, the common case between two non-fusible kernels.
+ */
+bool HasPendingStores();
 
 /**
  * @brief One deferred graph: a dvm::Kernel plus the storage-to-node side table.
@@ -171,6 +182,14 @@ class GraphManager {
   ScopedLock Lock();
 
   GraphKernel *Get();
+  // A native producer may absorb an adjacent operation before the next flush.
+  // The caller holds the graph lock while installing or extending it.
+  using NativeOp = std::function<void(Stats &)>;
+  void DeferNative(NativeOp op);
+  template <typename Op>
+  Op *PendingNative() {
+    return owner_ == std::this_thread::get_id() ? pending_native_.target<Op>() : nullptr;
+  }
   /** Forget the current graph without launching (used by capture and shutdown). */
   void Discard();
   void Flush(FlushReason reason);
@@ -206,6 +225,7 @@ class GraphManager {
 
   mutable std::recursive_mutex mu_;
   GraphKernel *current_{nullptr};
+  NativeOp pending_native_;
   void *current_stream_{nullptr};
   std::thread::id owner_;
   Stats stats_;

@@ -22,6 +22,7 @@
 namespace dvm::gpu {
 #define GPU_VM_ACCESS_OPS(X) \
   X(F_LOAD, V_LOAD) \
+  X(F_LOAD_VIEW_X, V_LOAD_VIEW_X) \
   X(F_STORE, V_STORE) \
   X(F_STORE_ATOMIC, V_STORE_ATOMIC) \
   X(F_LOAD_DUMMY, V_LOAD_DUMMY)

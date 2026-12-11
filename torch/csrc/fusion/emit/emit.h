@@ -77,6 +77,7 @@ EmitResult EmitReduction(EmitCtx &ctx, const at::Tensor &a, at::OptionalIntArray
                          bool keepdim, std::optional<at::ScalarType> dtype, bool mean);
 
 /** In-place variants: the result is `self` with its storage updated. */
+EmitResult EmitTransposedAdd(EmitCtx &ctx, at::Tensor &self, const at::Tensor &other, const at::Scalar &alpha);
 EmitResult EmitBinaryInplace(EmitCtx &ctx, dvm::BinaryType op, at::Tensor &self,
                              const at::Tensor &other, const at::Scalar &alpha = 1);
 EmitResult EmitBinaryInplaceScalar(EmitCtx &ctx, dvm::BinaryType op, at::Tensor &self,

@@ -43,6 +43,18 @@ def test_eager_split_end(mode):
 
 
 @pytest.mark.gpu
+def test_reduce_accumulator_with_sibling_output():
+    t = Tester("eager")
+    shape = (4096, 256)
+    x = t.load(np.ones(shape, np.float32))
+    grad = t.load(np.full(shape, 3, np.float32))
+    weight = t.load(np.full(shape[-1], 5, np.float32))
+    t.store_expect(t.sum(t.mul(grad, x), [0], True), 3 * shape[0], eps=0)
+    t.store_expect(t.mul(grad, weight), 15, eps=0)
+    assert t.run_check()
+
+
+@pytest.mark.gpu
 @pytest.mark.skipif(dvm.Device.arch() != 'Gpu', reason='checks GPU pointwise code generation')
 @pytest.mark.parametrize('mode,packed', [
     ('eager', True), ('eager:unify_ws', False), ('eager:lazy,unify_ws', True), ('split:dyn,unify_ws', False),

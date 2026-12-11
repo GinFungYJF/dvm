@@ -58,7 +58,6 @@ EmitResult DispatchPowScalar(const OpKey &key, const at::Tensor &a, double expon
 EmitResult DispatchClamp(const OpKey &key, const at::Tensor &a,
                          const std::optional<c10::Scalar> &min,
                          const std::optional<c10::Scalar> &max);
-EmitResult DispatchReluInplace(const OpKey &key, at::Tensor &self);
 EmitResult DispatchReduction(const OpKey &key, const at::Tensor &a, at::OptionalIntArrayRef dims,
                              bool keepdim, std::optional<at::ScalarType> dtype, bool mean);
 

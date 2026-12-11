@@ -220,9 +220,19 @@ EmitResult EmitBinary(EmitCtx &ctx, dvm::BinaryType op, const at::Tensor &a,
   if (!EligibleBinary(op, a) || !EligibleBinary(op, b) || a.device() != b.device()) {
     return std::nullopt;
   }
-  if (a.scalar_type() != b.scalar_type()) {
-    // DVM arithmetic does not promote; let ATen do the promotion.
-    return std::nullopt;
+  auto dtype = a.scalar_type();
+  const bool promote = dtype != b.scalar_type();
+  if (promote) {
+    // A dimensioned FP16/FP32 pair computes in FP32. A zero-dimensional
+    // operand follows different TensorIterator promotion rules.
+    if ((op != dvm::kAdd && op != dvm::kMul) || a.dim() == 0 || b.dim() == 0 ||
+        !((dtype == at::kHalf && b.scalar_type() == at::kFloat) ||
+          (dtype == at::kFloat && b.scalar_type() == at::kHalf)) ||
+        a.numel() == 0 || b.numel() == 0 || a.is_neg() || b.is_neg() ||
+        a.get_device() != at::globalContext().getAcceleratorHooksInterface(at::kCUDA).getCurrentDevice()) {
+      return std::nullopt;
+    }
+    dtype = at::kFloat;
   }
   if (op == dvm::kDiv && IsIntegerDtype(a)) {
     // ATen true division on integers produces float32; the VM would truncate.
@@ -240,11 +250,15 @@ EmitResult EmitBinary(EmitCtx &ctx, dvm::BinaryType op, const at::Tensor &a,
   dvm::NDObject *la = ctx.k->Read(a);
   dvm::NDObject *lb = ctx.k->Read(b);
   auto &kernel = ctx.k->GetKernel();
+  if (promote) {
+    la = kernel.Cast(la, dvm::kFloat32);
+    lb = kernel.Cast(lb, dvm::kFloat32);
+  }
   dvm::NDObject *res;
   switch (op) {
     case dvm::kAdd:
     case dvm::kSub:
-      res = ScaledAddSub(*ctx.k, op, la, lb, *scale, ToDvmDtype(a.scalar_type()), *out_shape);
+      res = ScaledAddSub(*ctx.k, op, la, lb, *scale, ToDvmDtype(dtype), *out_shape);
       break;
     case dvm::kMul:
       res = kernel.Binary<dvm::kMul>(la, lb);
@@ -271,7 +285,7 @@ EmitResult EmitBinary(EmitCtx &ctx, dvm::BinaryType op, const at::Tensor &a,
     res = kernel.Select(nan, la, res);
   }
 
-  at::Tensor out = AllocateLike(*out_shape, a.scalar_type(), a);
+  at::Tensor out = AllocateLike(*out_shape, dtype, a);
   ctx.k->Write(out, res);
   ctx.k->AppendSignature(ctx.op_name);
   return out;
@@ -730,6 +744,29 @@ EmitResult EmitReduction(EmitCtx &ctx, const at::Tensor &a, at::OptionalIntArray
   return out;
 }
 
+EmitResult EmitTransposedAdd(EmitCtx &ctx, at::Tensor &self, const at::Tensor &other, const at::Scalar &alpha) {
+  // For small tensors a native add costs less than building a separate graph.
+  if (other.dim() != 4 || self.dim() != 4 || other.scalar_type() != at::kFloat || other.size(1) < 2 ||
+      other.size(1) > 16 || self.numel() < (1 << 22) || self.numel() > INT32_MAX / 4 ||
+      self.sizes().slice(1) != other.sizes().slice(1) || (other.size(0) != 1 && other.size(0) != self.size(0)) ||
+      other.size(3) <= 1 || other.stride(3) != other.size(1) || other.size(2) * other.size(3) % 128 ||
+      !other.is_contiguous(at::MemoryFormat::ChannelsLast) || !EligibleBinary(dvm::kAdd, self) ||
+      self.device() != other.device() || other.is_neg() || other.is_conj() ||
+      (self.scalar_type() != at::kFloat && self.scalar_type() != at::kHalf) || self.is_alias_of(other) ||
+      alpha.isBoolean() || alpha.isComplex() || alpha.toDouble() != 1.0) {
+    return std::nullopt;
+  }
+  // Independently imported tensors can cover the same memory with different StorageImpls.
+  auto dst = reinterpret_cast<uintptr_t>(self.data_ptr()), src = reinterpret_cast<uintptr_t>(other.data_ptr());
+  if (dst <= src ? src - dst < self.nbytes() : dst - src < other.nbytes()) return std::nullopt;
+  auto &kernel = ctx.k->GetKernel();
+  auto lhs = kernel.Cast(ctx.k->Read(self), dvm::kFloat32);
+  auto result = kernel.Binary<dvm::kAdd>(lhs, ctx.k->Read(other));
+  ctx.k->WriteInplace(self, kernel.Cast(result, ToDvmDtype(self.scalar_type())));
+  ctx.k->AppendSignature(std::string(ctx.op_name) + "!");
+  return self;
+}
+
 EmitResult EmitBinaryInplace(EmitCtx &ctx, dvm::BinaryType op, at::Tensor &self,
                              const at::Tensor &other, const at::Scalar &alpha) {
   if (!EligibleBinary(op, self) || !EligibleBinary(op, other) || self.device() != other.device()) {
@@ -778,50 +815,6 @@ EmitResult EmitBinaryInplace(EmitCtx &ctx, dvm::BinaryType op, at::Tensor &self,
   }
   ctx.k->WriteInplace(self, res);
   ctx.k->AppendSignature(std::string(ctx.op_name) + "!");
-  return self;
-}
-
-EmitResult EmitBinaryInplaceScalar(EmitCtx &ctx, dvm::BinaryType op, at::Tensor &self,
-                                   const at::Scalar &other, const at::Scalar &alpha) {
-  if (!EligibleBinary(op, self) || !ScalarTypeIsFusable(self) || other.isComplex() ||
-      (op == dvm::kSub && other.isBoolean())) {
-    return std::nullopt;
-  }
-  auto scale = BinaryAlpha(op, self, alpha);
-  if (!scale) {
-    return std::nullopt;
-  }
-  const float constant = IsAddSub(op) ? FloatOperand(other) : other.toFloat();
-  dvm::NDObject *ls = ctx.k->Read(self);
-  auto &kernel = ctx.k->GetKernel();
-  dvm::NDObject *res;
-  switch (op) {
-    case dvm::kAdd:
-    case dvm::kSub:
-      res = ScaledAddSubScalar(kernel, op, ls, constant, *scale);
-      break;
-    case dvm::kMul:
-      res = kernel.Binary<dvm::kMul>(ls, constant);
-      break;
-    case dvm::kDiv:
-      res = DivideByScalar(kernel, ls, constant, self.scalar_type());
-      break;
-    default:
-      return std::nullopt;
-  }
-  ctx.k->WriteInplace(self, res);
-  ctx.k->AppendSignature(std::string(ctx.op_name) + "!");
-  return self;
-}
-
-EmitResult EmitReluInplace(EmitCtx &ctx, at::Tensor &self) {
-  if (!Eligible(self)) {
-    return std::nullopt;
-  }
-  dvm::NDObject *ls = ctx.k->Read(self);
-  dvm::NDObject *res = ctx.k->GetKernel().Binary<dvm::kMaximum>(ls, 0.0f);
-  ctx.k->WriteInplace(self, res);
-  ctx.k->AppendSignature("relu_");
   return self;
 }
 

@@ -586,8 +586,19 @@ struct PointwiseInstruction {
   bool negate_product;
 };
 
+constexpr uint32_t kTransposeRows = 16, kTransposeColumns = 128;
+struct TransposedAdd {
+  void *destination;
+  const float *source;
+  uint32_t rows, columns;
+  bool half_destination, broadcast_batch;
+};
+
 struct PointwiseProgram {
-  PointwiseInstruction ops[kPointwiseMaxOps];
+  union {
+    PointwiseInstruction ops[kPointwiseMaxOps];
+    TransposedAdd transposed;  // A tiled add has no packed instructions (count == 0).
+  };
   uint32_t elements, width;
   uint8_t count, saved;
 };

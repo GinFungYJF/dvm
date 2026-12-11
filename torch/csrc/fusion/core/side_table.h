@@ -45,6 +45,7 @@ struct TensorEntry {
   bool has_memory_load{false};  ///< This graph contains a Load from the storage.
   int64_t offset{0};
   std::vector<int64_t> shape;
+  bool channels_last{false};
   at::ScalarType dtype{at::ScalarType::Undefined};
   void *addr{nullptr};
 

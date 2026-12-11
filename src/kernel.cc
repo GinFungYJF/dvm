@@ -242,6 +242,78 @@ struct Access {
   }
 };
 
+// The physical input is [outer, columns, rows], while the in-place output
+// is [outer, rows, columns]. Adjacent logical columns may span several axes.
+bool MatchTransposedAdd(const std::vector<NDObject *> &ops, PointwiseProgram &program) {
+  if (ops.size() < 4 || ops.size() > 7) return false;
+  if (ops.back()->obj_id_ != kStore) return false;
+  auto store = static_cast<NDStore *>(ops.back());
+  bool half = store->type_id_ == kFloat16;
+  if ((!half && store->type_id_ != kFloat32) || (half && store->lhs_->obj_id_ != kCast)) return false;
+  auto add = half ? store->lhs_->lhs_ : store->lhs_;
+  if (add->obj_id_ != kBinary || static_cast<BinaryOp *>(add)->GetOpType() != kAdd || add->type_id_ != kFloat32) {
+    return false;
+  }
+  auto lhs = add->lhs_, rhs = add->rhs_;
+  if (lhs->obj_id_ == kViewLoad || lhs->obj_id_ == kBroadcastTo) std::swap(lhs, rhs);
+  const auto dense_operand = lhs;
+  const auto view_operand = rhs;
+  if (rhs->obj_id_ == kBroadcastTo) rhs = rhs->lhs_;
+  if (half) {
+    if (lhs->obj_id_ != kCast || lhs->type_id_ != kFloat32) return false;
+    lhs = lhs->lhs_;
+  }
+  if (lhs->obj_id_ != kLoad || lhs->type_id_ != store->type_id_ || rhs->obj_id_ != kViewLoad ||
+      rhs->type_id_ != kFloat32 || ops.size() != (half ? 6u : 4u) + (view_operand != rhs)) return false;
+  for (auto op : ops) {
+    if (op != store && op != store->lhs_ && op != add && op != dense_operand && op != lhs &&
+        op != view_operand && op != rhs) return false;
+  }
+  auto dense = static_cast<NDLoad *>(lhs);
+  auto view = static_cast<NDViewLoad *>(rhs);
+  if (!dense->addr_.gm || !view->addr_.gm || dense->addr_.gm != store->addr_.gm || dense->stride_ || store->stride_ ||
+      dense->offset_bytes_ || view->offset_bytes_ || store->offset_bytes_ ||
+      ((dense->flags_ | view->flags_ | store->flags_) & OBJ_FLAG_PERSISTENT_MASK & ~OBJ_FLAG_EAGER)) return false;
+  const auto shape = *rhs->shape_ref_;
+  const auto n = shape.size;
+  const auto domain = *store->shape_ref_;
+  if (n < 2 || lhs->shape_ref_->size != n || store->shape_ref_->size != n ||
+      !std::equal(domain.data, domain.data + n, lhs->shape_ref_->data) ||
+      !std::equal(shape.data + 1, shape.data + n, domain.data + 1)) return false;
+  const bool broadcast_batch = shape.data[0] != domain.data[0];
+  if (broadcast_batch && (shape.data[0] != 1 || domain.data[0] < 1)) return false;
+  const auto stride = view->src_stride_ref_->data;
+  const int64_t rows = stride[n - 1];
+  if (rows < 2 || rows > kTransposeRows) return false;
+  int axis = static_cast<int>(n) - 1;
+  int64_t columns = 1;
+  for (; axis >= 0 && stride[axis] == rows * columns; --axis) {
+    if (shape.data[axis] <= 0 || shape.data[axis] > INT32_MAX / rows / columns) return false;
+    columns *= shape.data[axis];
+  }
+  if (axis < 0 || shape.data[axis] != rows || stride[axis] != 1 || columns % kTransposeColumns) return false;
+  const int64_t matrix = rows * columns;
+  int64_t elements = matrix;
+  for (--axis; axis >= 0; --axis) {
+    if (shape.data[axis] <= 0 || shape.data[axis] > INT32_MAX / elements ||
+        (shape.data[axis] != 1 && stride[axis] != elements)) return false;
+    elements *= shape.data[axis];
+  }
+  const auto source_bytes = static_cast<size_t>(elements) * sizeof(float);
+  if (broadcast_batch) {
+    if (elements != matrix || domain.data[0] > INT32_MAX / elements) return false;
+    elements *= domain.data[0];
+  }
+  Access dst{reinterpret_cast<uintptr_t>(store->addr_.gm), static_cast<size_t>(elements) * ITEM_SIZE[store->type_id_],
+             Index::Dense, 0};
+  Access src{reinterpret_cast<uintptr_t>(view->addr_.gm), source_bytes, Index::Dense, -1};
+  if (dst.address % (4 * ITEM_SIZE[store->type_id_]) || src.address % alignof(float) || dst.Overlaps(src)) return false;
+  program.elements = static_cast<uint32_t>(elements);
+  program.transposed = {store->addr_.gm, static_cast<const float *>(view->addr_.gm),
+                        static_cast<uint32_t>(rows), static_cast<uint32_t>(columns), half, broadcast_batch};
+  return true;
+}
+
 PointwiseOperand Immediate(scode_t bits) {
   PointwiseOperand operand{};
   operand.source = Source::Immediate;
@@ -490,13 +562,15 @@ bool VectorKernel::TryEmitPointwise() {
   }();
   if (!enabled || code_.wrap_) return false;
   gpu::PointwiseProgram program{};
-  if (!gpu::PointwiseBuilder(program).Build(objects_)) return false;
+  bool transposed = gpu::MatchTransposedAdd(objects_, program);
+  if (!transposed && !gpu::PointwiseBuilder(program).Build(objects_)) return false;
 
   code_.Clear();
   code_.UpdatePointwise(program);
   code_.threads_ = gpu::kPointwiseThreads;
   code_.shared_bytes_ = 0;
-  code_.block_dim_ = CeilDiv<uint32_t>(program.elements, gpu::kPointwiseThreads * gpu::kPointwiseLanes);
+  code_.block_dim_ = transposed ? program.elements / program.transposed.rows / gpu::kTransposeColumns :
+                                  CeilDiv<uint32_t>(program.elements, gpu::kPointwiseThreads * gpu::kPointwiseLanes);
   tile_num_ = code_.block_dim_;
   return true;
 }
@@ -607,12 +681,15 @@ class CodeGenHelper {
       ASSERT(static_xbuf_ + xbuf_size_ <= kernel_.local_mem_size_);
       uint64_t xbuf = static_xbuf_;
       static_xbuf_ += xbuf_size_;
+      op->flags_ |= OBJ_FLAG_STC_ALLOC;
       return xbuf;
     }
     return AllocXBuf(op);
   }
   void FreeXBuf(uint64_t xbuf, NDObject *def, NDObject *user) {
     ASSERT((xbuf & kItemSizeMask) == 0);
+    // The next tile still needs the accumulator. Its per-tile scratch can be reused.
+    if ((def->flags_ & OBJ_FLAG_STC_ALLOC) && xbuf == def->xbuf_) return;
     free_xbuf_.Push(xbuf | ITEM_SIZE[def->type_id_], user);
   }
 
@@ -1595,6 +1672,13 @@ int64_t VectorKernel::Analyze() {
 #ifdef DVM_ARCH_GPU
   int cur_live = 0;
   int peak_live = 0;
+  int reduce_count = 0;
+  auto last_use = [&](NDObject *in) {
+    if (OP_LIVE(in)) return false;
+    OP_GEN_D(in);
+    if (in->obj_id_ != kReduce) ++cur_live;
+    return true;
+  };
   for (auto it = objects_.rbegin(); it != objects_.rend(); ++it) {
     auto op = *it;
     if (!op->xbuf_ && !op->IsStore()) {
@@ -1602,25 +1686,19 @@ int64_t VectorKernel::Analyze() {
       continue;
     }
     if (auto lhs = op->lhs_) {
-      if (!OP_LIVE(lhs)) {
-        OP_GEN_D(lhs);
+      if (last_use(lhs)) {
         op->flags_ |= OBJ_FLAG_FREE_LHS;
-        cur_live++;
       }
       if (auto rhs = op->rhs_) {
-        if (!OP_LIVE(rhs)) {
-          OP_GEN_D(rhs);
+        if (last_use(rhs)) {
           op->flags_ |= OBJ_FLAG_FREE_RHS;
-          cur_live++;
         }
         if (op->flags_ & OBJ_FLAG_XHS) {
           auto xhs = static_cast<FlexOp *>(op)->xhs_;
           xhs->free_mask = 0;
           for (int i = 0; i < xhs->in_num; ++i) {
-            if (auto in = xhs->data[i]; !OP_LIVE(in)) {
-              OP_GEN_D(in);
+            if (last_use(xhs->data[i])) {
               xhs->free_mask |= (1u << i);
-              cur_live++;
             }
           }
         }
@@ -1634,11 +1712,14 @@ int64_t VectorKernel::Analyze() {
       peak_live = peak;
     }
     op->xbuf_ = 0;
-    if (!op->IsStore() && op->obj_id_ != kReduce) {
+    if (op->obj_id_ == kReduce) {
+      ++reduce_count;
+    } else if (!op->IsStore()) {
       cur_live--;
     }
   }
-  return peak_live;
+  // Tiling decides which reductions accumulate. Budget their outputs across the tile loop.
+  return peak_live + reduce_count;
 #else
   constexpr int REUSE_REJECT = -1;
   constexpr int REUSE_READY = 0;

@@ -94,7 +94,19 @@ TORCH_DVM_FUSION="True disable_ops=relu" python example.py
 `sqrt` `rsqrt` `abs` `exp` `log` `reciprocal` `sigmoid` `tanh` `clamp` `round` `floor`
 `ceil` `trunc` `sum` `mean` `native_dropout_backward` `tanh_backward`，以及 `add_` `sub_` `mul_` `div_` `relu_`。
 
+非原地 `add` 和 `mul` 支持同一 CUDA 设备上连续的 FP16 和 FP32 张量混合输入。两个张量均非空且
+至少有一个维度时，融合算子按 FP32 计算并返回 FP32。张量 `add` 要求至少一个输入来自当前待执行图。
+相邻的 `.half()` 或 `.float()` 可以并入同一张图，并保留 PyTorch 在类型转换处的舍入行为。
+
+对连续的 CUDA FP16 张量，`x.float().softmax(-1)` 可以直接用 PyTorch 原生混合类型
+softmax 计算 FP32 概率。反向也可以直接写出 FP16 梯度。两处优化分别要求对应的 FP32
+中间结果只作临时使用，张量至少有 4,194,304 个元素，末维长度最大为 1,024。
+显式保留的中间结果及其视图仍可读取原值。`torch_dvm.stats()` 中的 `softmax_casts_forward`
+和 `softmax_casts_backward` 分别统计前向和反向消除的转换次数。使用 `disable_ops=softmax` 可关闭两处优化。
+
 其余 aten 算子注册一条通用守卫：**先 flush 再转发到注册前捕获的原 kernel**。
+
+将待执行张量的数据指针传给外部 CUDA kernel 前，先调用 `torch_dvm.flush()`。
 
 ## 性能
 

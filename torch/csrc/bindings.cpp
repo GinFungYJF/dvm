@@ -92,6 +92,8 @@ py::dict StatsDict() {
   d["flushes"] = s.flushes;
   d["bails"] = s.bails;
   d["stores_skipped"] = s.stores_skipped;
+  d["softmax_casts_forward"] = s.softmax_casts_forward;
+  d["softmax_casts_backward"] = s.softmax_casts_backward;
   d["codegen_us"] = s.codegen_us;
   d["launch_us"] = s.launch_us;
 

@@ -746,6 +746,41 @@ __device__ __forceinline__ void LoadOp(VmCtx &ctx, uint64_t *pc, uint64_t head, 
   CopyGmToUb(ctx, xn, src, body_iter, iter_size, 0, pad_size >> 5);
 }
 
+__device__ void LoadViewX(VmCtx &ctx, uint64_t *pc, uint64_t head, uint32_t tile_idx, bool is_last) {
+  vViewLoadX op;
+  vViewLoadX::Decode(pc, head, op);
+  auto src = reinterpret_cast<const uint8_t *>(op.from) + op.offset;
+  const auto loops = pc + vViewLoadX::VAR_OFFSET;
+  for (auto i = op.tile_depth; i > 0; --i) {
+    uint64_t space, stride;
+    vViewLoad::DecodeTile(loops[op.loop_depth + i - 1], space, stride);
+    src += (tile_idx / space) * stride;
+    tile_idx %= space;
+  }
+  auto width = static_cast<uint32_t>(is_last && !op.loop_depth ? op.tail_size : op.iter_size);
+  uint32_t count = width;
+  for (uint32_t i = 0; i < op.loop_depth; ++i) {
+    uint64_t size, ds, ss;
+    vViewLoad::DecodeLoop(loops[i], size, ds, ss);
+    count *= is_last && i + 1 == op.loop_depth ? op.tail_size : size;
+  }
+  ParallelFor(count, [&](uint32_t index) {
+    auto outer = index / width;
+    uint32_t column = index % width;
+    auto in = src + column * op.iter_stride;
+    auto out = ctx.ub + op.xd + column * op.type_size;
+    for (uint32_t i = 0; outer; ++i) {
+      uint64_t size, ds, ss;
+      vViewLoad::DecodeLoop(loops[i], size, ds, ss);
+      auto coord = outer % size;
+      in += coord * ss;
+      out += coord * ds;
+      outer /= size;
+    }
+    for (uint32_t b = 0; b < op.type_size; ++b) out[b] = in[b];
+  });
+}
+
 __device__ __forceinline__ void StoreOp(VmCtx &ctx, uint64_t *pc, uint64_t head, uint32_t tile_idx, bool is_last) {
   vStore op;
   vStore::Decode(pc, head, op);
@@ -972,6 +1007,9 @@ __device__ __forceinline__ void RunOp(VmCtx &ctx, uint64_t *pc, uint64_t head, u
   switch (id) {
     case F_LOAD:
       LoadOp(ctx, pc, head, tile_idx, is_last);
+      break;
+    case F_LOAD_VIEW_X:
+      LoadViewX(ctx, pc, head, tile_idx, is_last);
       break;
     case F_STORE:
       StoreOp(ctx, pc, head, tile_idx, is_last);
@@ -1698,6 +1736,34 @@ __device__ __forceinline__ PointwiseValues Evaluate(const PointwiseInstruction &
 
 }  // namespace
 
+template <typename Tag>
+__global__ void dvm_vm_gpu_transposed_add(TransposedAdd op) {
+  const uint32_t tiles = op.columns / kTransposeColumns;
+  const uint32_t batch = blockIdx.x / tiles;
+  const uint32_t first = blockIdx.x % tiles * kTransposeColumns;
+  const uint32_t base = batch * op.rows * op.columns;
+  auto source = op.source + (op.broadcast_batch ? 0 : base) + first * op.rows;
+  __shared__ float tile[kTransposeRows][kTransposeColumns + 1];
+  for (uint32_t i = threadIdx.x; i < op.rows * kTransposeColumns; i += blockDim.x) {
+    tile[i % op.rows][i / op.rows] = source[i];
+  }
+  __syncthreads();
+  using T = typename Tag::S;
+  struct alignas(sizeof(T) * kPointwiseLanes) Pack { T lane[kPointwiseLanes]; };
+  auto dst = static_cast<T *>(op.destination);
+  constexpr uint32_t packs = kTransposeColumns / kPointwiseLanes;
+  for (uint32_t i = threadIdx.x; i < op.rows * packs; i += blockDim.x) {
+    uint32_t row = i / packs, col = i % packs * kPointwiseLanes;
+    auto ptr = reinterpret_cast<Pack *>(dst + base + row * op.columns + first + col);
+    auto values = *ptr;
+#pragma unroll
+    for (uint32_t j = 0; j < kPointwiseLanes; ++j) {
+      Tag::set(values.lane, j, Tag::get(values.lane, j) + tile[row][col + j]);
+    }
+    *ptr = values;
+  }
+}
+
 __global__ void dvm_vm_gpu_packed_code(__grid_constant__ const PointwiseProgram program) {
   uint32_t dense = (blockIdx.x * kPointwiseThreads + threadIdx.x) * kPointwiseLanes;
   if (dense >= program.elements) return;
@@ -1800,7 +1866,16 @@ struct GpuSystem {
 static GpuSystem g_gpu;
 
 int LaunchPointwise(const PointwiseProgram &program, uint32_t block_dim, void *stream) {
-  dvm_vm_gpu_packed_code<<<block_dim, kPointwiseThreads, 0, reinterpret_cast<cudaStream_t>(stream)>>>(program);
+  auto cuda_stream = reinterpret_cast<cudaStream_t>(stream);
+  if (program.count == 0) {
+    if (program.transposed.half_destination) {
+      dvm_vm_gpu_transposed_add<F16Tag><<<block_dim, kPointwiseThreads, 0, cuda_stream>>>(program.transposed);
+    } else {
+      dvm_vm_gpu_transposed_add<F32Tag><<<block_dim, kPointwiseThreads, 0, cuda_stream>>>(program.transposed);
+    }
+  } else {
+    dvm_vm_gpu_packed_code<<<block_dim, kPointwiseThreads, 0, cuda_stream>>>(program);
+  }
   return static_cast<int>(cudaPeekAtLastError());
 }
 

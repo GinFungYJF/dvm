@@ -42,6 +42,98 @@ def test_softmax_backward_with_pending_gradient(shape, dim, dtype):
     assert stats["emitted"] == 4
 
 
+@pytest.mark.parametrize("keep_fp32", [False, True])
+def test_softmax_cast_elision_preserves_autograd(keep_fp32):
+    scores = torch.randn(64, 64, 1024, device="cuda", dtype=torch.float16)
+    scores[0, 0] = -torch.inf
+    scores[0, 1, 0] = torch.inf
+    scores.requires_grad_()
+    upstream = torch.randn_like(scores, dtype=torch.float32)
+
+    def run():
+        if keep_fp32:
+            wide = scores.float()
+            wide.retain_grad()
+            probabilities = F.softmax(wide, dim=2)
+        else:
+            probabilities = F.softmax(scores.float(), dim=2)
+        dx, = torch.autograd.grad(probabilities, scores, upstream)
+        if keep_fp32:
+            return probabilities, dx, wide, wide.grad
+        return probabilities, dx
+
+    stats = check_fusion(run)
+    assert stats["softmax_casts_forward"] == stats["softmax_casts_backward"] == int(not keep_fp32)
+
+
+def test_pending_softmax_cast_alias_and_mutation():
+    original = torch.randn(8192, 512, device="cuda", dtype=torch.float16)
+
+    def run():
+        source = original.clone()
+        wide = source.float()
+        result = wide.softmax(-1)
+        alias = wide.detach()
+        del wide
+        source.zero_()
+        return result, alias, alias._version, result._version
+
+    assert check_fusion(run)["softmax_casts_forward"] == 0
+
+
+def test_softmax_cast_snapshots_storage_and_supports_double_backward():
+    x = torch.randn(4096, 1024, device="cuda", dtype=torch.float16)
+    g = torch.randn_like(x, dtype=torch.float32)
+    v = torch.randn_like(x)
+
+    def run():
+        source = x.clone().requires_grad_()
+        wide = source.float()
+        source.data = v
+        y = wide.softmax(-1)
+        del wide
+        dx, = torch.autograd.grad(y, source, g, create_graph=True)
+        return y, dx, torch.autograd.grad(dx, source, v)[0]
+
+    assert check_fusion(run, enable_ops="softmax")["softmax_casts_forward"] == 1
+
+
+def test_softmax_cast_with_deterministic_output_allocation():
+    x = torch.randn(4096, 1024, device="cuda", dtype=torch.float16, requires_grad=True)
+    g = torch.randn_like(x, dtype=torch.float32)
+    mode = torch.get_deterministic_debug_mode()
+    fill = torch.utils.deterministic.fill_uninitialized_memory
+
+    def run():
+        y = x.float().softmax(-1)
+        return y, torch.autograd.grad(y, x, g)[0]
+
+    try:
+        torch.use_deterministic_algorithms(True)
+        torch.utils.deterministic.fill_uninitialized_memory = True
+        stats = check_fusion(run)
+        assert stats["softmax_casts_forward"] == stats["softmax_casts_backward"] == 1
+    finally:
+        torch.set_deterministic_debug_mode(mode)
+        torch.utils.deterministic.fill_uninitialized_memory = fill
+
+
+@pytest.mark.parametrize("shape,dim,disabled", [
+    ((4096, 1024), 0, ""), ((2048, 2049), -1, ""),
+    ((128, 128), -1, ""), ((4096, 1024), -1, "softmax"),
+])
+def test_softmax_cast_fallbacks(shape, dim, disabled):
+    x = torch.randn(shape, device="cuda", dtype=torch.float16, requires_grad=True)
+    upstream = torch.randn_like(x, dtype=torch.float32)
+
+    def run():
+        y = torch.softmax(x.float(), dim)
+        return y, torch.autograd.grad(y, x, upstream)[0]
+
+    stats = check_fusion(run, disable_ops=disabled)
+    assert stats["softmax_casts_forward"] == stats["softmax_casts_backward"] == 0
+
+
 @pytest.mark.parametrize("fuse_forward", [False, True])
 def test_attention_forward_and_backward(fuse_forward):
     """Check query, key and value gradients with dropout and transposed heads."""

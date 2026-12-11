@@ -15,13 +15,27 @@
  */
 #include "fusion/core/graph.h"
 
+#include <atomic>
+
 #include <chrono>
 #include <sstream>
 #include <unordered_set>
+#include <utility>
 
 #include "adapter/adapter.h"
 
 namespace dvm_torch {
+
+namespace {
+
+std::atomic<bool> &PendingStoresFlag() {
+  static std::atomic<bool> flag{false};
+  return flag;
+}
+
+}  // namespace
+
+bool HasPendingStores() { return PendingStoresFlag().load(std::memory_order_acquire); }
 
 void Stats::Reset() {
   emitted = 0;
@@ -30,6 +44,8 @@ void Stats::Reset() {
   launch_us = 0;
   bails = 0;
   stores_skipped = 0;
+  softmax_casts_forward = 0;
+  softmax_casts_backward = 0;
   by_reason.fill(0);
   graph_size_histogram.clear();
 }
@@ -77,7 +93,10 @@ dvm::NDObject *GraphKernel::LoadStorage(const at::Tensor &t, TensorEntry &e) {
   has_state_ = true;
   const auto dtype = ToDvmDtype(t.scalar_type());
   std::vector<int64_t> shape(t.sizes().begin(), t.sizes().end());
-  dvm::NDObject *node = kernel_.Load(t.data_ptr(), HoldShape(shape), dtype);
+  e.channels_last = !t.is_contiguous();
+  auto shape_ref = HoldShape(shape);
+  auto node = e.channels_last ? kernel_.Load(t.data_ptr(), shape_ref, HoldShape(t.strides().vec()), dtype) :
+                                kernel_.Load(t.data_ptr(), shape_ref, dtype);
 
   e.value = node;
   e.has_memory_load = true;
@@ -132,6 +151,7 @@ void GraphKernel::RecordStore(const at::Tensor &t, dvm::NDObject *value, bool in
   // Preserve earlier memory loads even when this storage now has a produced value.
   e.offset = t.storage_offset();
   e.shape.assign(t.sizes().begin(), t.sizes().end());
+  e.channels_last = false;
   e.dtype = t.scalar_type();
   e.addr = t.data_ptr();
   e.anchor.emplace(t.getIntrusivePtr());
@@ -140,6 +160,7 @@ void GraphKernel::RecordStore(const at::Tensor &t, dvm::NDObject *value, bool in
   // many can accumulate before a flush.
   e.keep_alive = t.storage();
   pending_stores_.push_back(PendingStore{SideTable::StorageOf(t), value, inplace});
+  PendingStoresFlag().store(true, std::memory_order_release);
   ++emitted_ops_;
   trim_.OnEmit();
 }
@@ -245,6 +266,7 @@ bool GraphKernel::Flush(void *stream, Stats *stats) {
 
 void GraphKernel::Reset() {
   bool_predicates_.clear();
+  PendingStoresFlag().store(false, std::memory_order_release);
   kernel_.Reset(dvm::kEager, dvm::kUnifyWS);
   pending_stores_.clear();
   shape_storage_.clear();
@@ -275,6 +297,9 @@ GraphManager::ScopedLock GraphManager::Lock() { return ScopedLock(mu_); }
 
 GraphKernel *GraphManager::Get() {
   std::lock_guard<std::recursive_mutex> lock(mu_);
+  if (pending_native_) {
+    Flush(FlushReason::kNonFusibleOp);
+  }
   void *stream = GetAdapter().CurrentStream();
   if (current_ != nullptr &&
       (stream != current_stream_ || owner_ != std::this_thread::get_id())) {
@@ -290,29 +315,45 @@ GraphKernel *GraphManager::Get() {
   return current_;
 }
 
+void GraphManager::DeferNative(NativeOp op) {
+  if (HasPendingStores()) {
+    Flush(FlushReason::kNonFusibleOp);
+  }
+  owner_ = std::this_thread::get_id();
+  pending_native_ = std::move(op);
+  PendingStoresFlag().store(true, std::memory_order_release);
+}
+
 void GraphManager::Discard() {
   std::lock_guard<std::recursive_mutex> lock(mu_);
+  pending_native_ = {};
   if (current_ != nullptr) {
     delete current_;
     current_ = nullptr;
   }
+  PendingStoresFlag().store(false, std::memory_order_release);
 }
 
 void GraphManager::Flush(FlushReason reason) {
   std::lock_guard<std::recursive_mutex> lock(mu_);
-  if (current_ == nullptr) {
-    return;
-  }
   if (in_capture_ || no_flush_depth_ > 0) {
     return;
   }
-  current_->Flush(current_stream_, &stats_);
+  if (pending_native_) {
+    auto op = std::exchange(pending_native_, {});
+    PendingStoresFlag().store(false, std::memory_order_release);
+    op(stats_);
+  } else if (current_ != nullptr) {
+    current_->Flush(current_stream_, &stats_);
+  } else {
+    return;
+  }
   stats_.by_reason[static_cast<size_t>(reason)] += 1;
 }
 
 bool GraphManager::HasPending() const {
   std::lock_guard<std::recursive_mutex> lock(mu_);
-  return current_ != nullptr && !current_->Empty();
+  return pending_native_ || (current_ != nullptr && !current_->Empty());
 }
 
 bool GraphManager::NeedFlushForInputs(at::TensorList inputs, size_t writable_prefix,
