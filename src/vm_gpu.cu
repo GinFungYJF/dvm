@@ -1929,23 +1929,26 @@ int InitVM(int dev_id, SysConfig &conf) {
     return static_cast<int>(err);
   }
   g_gpu.max_block_per_sm = std::min(max_blocks_per_sm, MAX_BLOCK_PER_SM);
+  uint32_t default_block_per_sm = std::min(4u, g_gpu.max_block_per_sm);
+  uint32_t reserved = prop.reservedSharedMemPerBlock;
   for (uint32_t i = 0; i < g_gpu.max_block_per_sm; ++i) {
     uint32_t blocks_per_sm = i + 1;
-    uint32_t budget = std::min(shared_mem_per_sm / blocks_per_sm, shared_mem_per_block_optin) & ~0x3ffull;
+    uint32_t share = shared_mem_per_sm / blocks_per_sm;
+    uint32_t budget = std::min(share - std::min(share, reserved), shared_mem_per_block_optin) & ~0x3ffu;
     int max_threads = std::min(max_threads_per_block, max_threads_per_sm / blocks_per_sm);
     g_gpu.budgets[i].shared_limit = budget;
     g_gpu.budgets[i].max_threads = max_threads;
     for (int threads = THREAD_ORDER_STEP; threads <= max_threads; threads += THREAD_ORDER_STEP) {
       int occ = 0;
       err = cudaOccupancyMaxActiveBlocksPerMultiprocessor(&occ, dvm_vm_gpu, threads, budget);
-      if (err != cudaSuccess || occ != blocks_per_sm) {
+      if (err != cudaSuccess) return static_cast<int>(err);
+      if (occ < blocks_per_sm) {
         g_gpu.budgets[i].max_threads = threads - THREAD_ORDER_STEP;
         break;
       }
     }
   }
-  uint32_t default_block_per_sm = std::min(4u, g_gpu.max_block_per_sm);
-  conf.core_num = g_gpu.sm_num * default_block_per_sm ;
+  conf.core_num = g_gpu.sm_num * default_block_per_sm;
   conf.local_mem_size = g_gpu.budgets[default_block_per_sm - 1].shared_limit;
   conf.default_threads = g_gpu.budgets[default_block_per_sm - 1].max_threads;
   return 0;
