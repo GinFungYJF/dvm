@@ -747,6 +747,41 @@ __device__ __forceinline__ void LoadOp(VmCtx &ctx, uint64_t *pc, uint64_t head, 
   CopyGmToUb(ctx, xn, src, body_iter, iter_size, 0, pad_size >> 5);
 }
 
+__device__ void LoadViewX(VmCtx &ctx, uint64_t *pc, uint64_t head, uint32_t tile_idx, bool is_last) {
+  vViewLoadX op;
+  vViewLoadX::Decode(pc, head, op);
+  auto src = reinterpret_cast<const uint8_t *>(op.from) + op.offset;
+  const auto loops = pc + vViewLoadX::VAR_OFFSET;
+  for (auto i = op.tile_depth; i > 0; --i) {
+    uint64_t space, stride;
+    vViewLoad::DecodeTile(loops[op.loop_depth + i - 1], space, stride);
+    src += (tile_idx / space) * stride;
+    tile_idx %= space;
+  }
+  auto width = static_cast<uint32_t>(is_last && !op.loop_depth ? op.tail_size : op.iter_size);
+  uint32_t count = width;
+  for (uint32_t i = 0; i < op.loop_depth; ++i) {
+    uint64_t size, ds, ss;
+    vViewLoad::DecodeLoop(loops[i], size, ds, ss);
+    count *= is_last && i + 1 == op.loop_depth ? op.tail_size : size;
+  }
+  ParallelFor(count, [&](uint32_t index) {
+    auto outer = index / width;
+    uint32_t column = index % width;
+    auto in = src + column * op.iter_stride;
+    auto out = ctx.ub + op.xd + column * op.type_size;
+    for (uint32_t i = 0; outer; ++i) {
+      uint64_t size, ds, ss;
+      vViewLoad::DecodeLoop(loops[i], size, ds, ss);
+      auto coord = outer % size;
+      in += coord * ss;
+      out += coord * ds;
+      outer /= size;
+    }
+    for (uint32_t b = 0; b < op.type_size; ++b) out[b] = in[b];
+  });
+}
+
 __device__ __forceinline__ void StoreOp(VmCtx &ctx, uint64_t *pc, uint64_t head, uint32_t tile_idx, bool is_last) {
   vStore op;
   vStore::Decode(pc, head, op);
@@ -973,6 +1008,9 @@ __device__ __forceinline__ void RunOp(VmCtx &ctx, uint64_t *pc, uint64_t head, u
   switch (id) {
     case F_LOAD:
       LoadOp(ctx, pc, head, tile_idx, is_last);
+      break;
+    case F_LOAD_VIEW_X:
+      LoadViewX(ctx, pc, head, tile_idx, is_last);
       break;
     case F_STORE:
       StoreOp(ctx, pc, head, tile_idx, is_last);
@@ -1867,6 +1905,45 @@ __device__ __forceinline__ void ExecuteScalarBinary(bcodeptr_t pc, uint64_t head
 }
 }  // namespace
 
+__device__ __forceinline__ float EvaluateBinary(uint32_t op, float a, float b) {
+  switch (op) {
+    case V_PW_ADD: return __fadd_rn(a, b);
+    case V_PW_SUB: return __fsub_rn(a, b);
+    case V_PW_MUL: return __fmul_rn(a, b);
+    case V_PW_DIV: return __fdiv_rn(a, b);
+    default: __builtin_unreachable();
+  }
+}
+
+template <typename Tag>
+__global__ void dvm_vm_gpu_transposed_binary(vPwTransposedBinary op) {
+  const uint32_t tiles = op.columns / TransposeLayout::kColumns;
+  const uint32_t batch = blockIdx.x / tiles;
+  const uint32_t first = blockIdx.x % tiles * TransposeLayout::kColumns;
+  const uint32_t base = batch * op.rows * op.columns;
+  auto source = reinterpret_cast<const float *>(op.source) + (op.broadcast_batch ? 0 : base) + first * op.rows;
+  __shared__ float tile[TransposeLayout::kRows][TransposeLayout::kColumns + 1];
+  for (uint32_t i = threadIdx.x; i < op.rows * TransposeLayout::kColumns; i += blockDim.x) {
+    tile[i % op.rows][i / op.rows] = source[i];
+  }
+  __syncthreads();
+  using T = typename Tag::S;
+  struct alignas(sizeof(T) * kPointwiseDefaultLanes) Pack { T lane[kPointwiseDefaultLanes]; };
+  auto dense = reinterpret_cast<const T *>(op.dense);
+  auto dst = reinterpret_cast<T *>(op.destination);
+  constexpr uint32_t packs = TransposeLayout::kColumns / kPointwiseDefaultLanes;
+  for (uint32_t i = threadIdx.x; i < op.rows * packs; i += blockDim.x) {
+    uint32_t row = i / packs, col = i % packs * kPointwiseDefaultLanes;
+    const auto offset = base + row * op.columns + first + col;
+    auto values = *reinterpret_cast<const Pack *>(dense + offset);
+#pragma unroll
+    for (uint32_t j = 0; j < kPointwiseDefaultLanes; ++j) {
+      Tag::set(values.lane, j, EvaluateBinary(op.op, Tag::get(values.lane, j), tile[row][col + j]));
+    }
+    *reinterpret_cast<Pack *>(dst + offset) = values;
+  }
+}
+
 template <uint32_t Lanes>
 __global__ void dvm_vm_gpu_packed_code(__grid_constant__ const vPwProgram program) {
   uint32_t dense = (blockIdx.x * blockDim.x + threadIdx.x) * Lanes;
@@ -2164,7 +2241,14 @@ uint32_t SelectPwThreadLanes(uint64_t elements, uint32_t insn_num, uint32_t mem_
 
 int LaunchPointwise(const vPwProgram &program, uint32_t block_dim, uint32_t threads, uint32_t lanes, void *stream) {
   auto cuda_stream = reinterpret_cast<cudaStream_t>(stream);
-  if (lanes == 4) {
+  if (program.insn_num == 1 && (program.code[0] & 0xffu) == V_PW_TRANSPOSED_BINARY) {
+    auto op = vPwTransposedBinary::Decode(program.code);
+    if (op.half_destination) {
+      dvm_vm_gpu_transposed_binary<F16Tag><<<block_dim, threads, 0, cuda_stream>>>(op);
+    } else {
+      dvm_vm_gpu_transposed_binary<F32Tag><<<block_dim, threads, 0, cuda_stream>>>(op);
+    }
+  } else if (lanes == 4) {
     dvm_vm_gpu_packed_code<4><<<block_dim, threads, 0, cuda_stream>>>(program);
   } else {
     dvm_vm_gpu_packed_code<8><<<block_dim, threads, 0, cuda_stream>>>(program);
@@ -2238,23 +2322,28 @@ int InitVM(int dev_id, SysConfig &conf) {
     return static_cast<int>(err);
   }
   g_gpu.max_block_per_sm = std::min(max_blocks_per_sm, MAX_BLOCK_PER_SM);
+  const uint32_t reserved = prop.reservedSharedMemPerBlock;
   for (uint32_t i = 0; i < g_gpu.max_block_per_sm; ++i) {
     uint32_t blocks_per_sm = i + 1;
-    uint32_t budget = std::min(shared_mem_per_sm / blocks_per_sm, shared_mem_per_block_optin) & ~0x3ffull;
+    // Both tiling and occupancy use the dynamic bytes left after CUDA's per-block reservation.
+    const uint32_t share = shared_mem_per_sm / blocks_per_sm;
+    const uint32_t available = share > reserved ? share - reserved : 0;
+    const uint32_t budget = std::min(available, shared_mem_per_block_optin) & ~0x3ffu;
     int max_threads = std::min(max_threads_per_block, max_threads_per_sm / blocks_per_sm);
     g_gpu.budgets[i].shared_limit = budget;
     g_gpu.budgets[i].max_threads = max_threads;
     for (int threads = THREAD_ORDER_STEP; threads <= max_threads; threads += THREAD_ORDER_STEP) {
       int occ = 0;
       err = cudaOccupancyMaxActiveBlocksPerMultiprocessor(&occ, dvm_vm_gpu, threads, budget);
-      if (err != cudaSuccess || occ != blocks_per_sm) {
+      if (err != cudaSuccess) return static_cast<int>(err);
+      if (occ < blocks_per_sm) {
         g_gpu.budgets[i].max_threads = threads - THREAD_ORDER_STEP;
         break;
       }
     }
   }
-  uint32_t default_block_per_sm = std::min(4u, g_gpu.max_block_per_sm);
-  conf.core_num = g_gpu.sm_num * default_block_per_sm ;
+  const uint32_t default_block_per_sm = std::min(4u, g_gpu.max_block_per_sm);
+  conf.core_num = g_gpu.sm_num * default_block_per_sm;
   conf.local_mem_size = g_gpu.budgets[default_block_per_sm - 1].shared_limit;
   conf.default_threads = g_gpu.budgets[default_block_per_sm - 1].max_threads;
   return 0;

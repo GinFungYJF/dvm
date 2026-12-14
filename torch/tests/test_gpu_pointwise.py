@@ -129,7 +129,9 @@ def check_gelu_training(packed):
     actual, kernels = profile(run, x)
     assert torch_dvm.stats()["graph_sizes"] == {8: 1, 11: 1}
     assert len(kernels) == 2 and all("dvm_vm_gpu" in k for k in kernels)
-    assert sum("dvm_vm_gpu_packed_code" in k for k in kernels) == (2 if packed else 0)
+    # Backward has five live values, exceeding the packed VM's four registers.
+    assert ("dvm_vm_gpu_packed_code" in kernels[0]) == packed
+    assert "dvm::gpu::dvm_vm_gpu(" in kernels[1]
     for got, want in zip(actual, expected):
         assert torch.equal(got.view(torch.int32), want.view(torch.int32))
 
@@ -149,10 +151,35 @@ def check_scalar_fma(packed):
         assert torch.equal(got.view(torch.int32), want.view(torch.int32))
 
 
+def check_transposed_add(packed):
+    for dtype, batch, spatial in ((torch.float32, 2, (512, 512)), (torch.float16, 1, (512, 512)),
+                                   (torch.float32, 1, (262144,))):
+        target = torch.randn(2, 8, *spatial, dtype=dtype, device="cuda")
+        source = torch.randn(batch, *spatial, 8, device="cuda")
+        rhs = source.movedim(-1, 1)
+        same_shape_dense = source.view(rhs.shape)
+        expected = target.clone().add_(rhs)
+        with torch.no_grad():
+            version = target._version
+            actual, kernels = profile(lambda: target.add_(rhs), target.flatten()[:32])
+        assert actual is target and target._version == version + 1
+        assert torch.equal(actual, expected)
+        assert len(kernels) == 1 and "dvm_vm_gpu" in kernels[0]
+        assert ("dvm_vm_gpu_transposed_binary" in kernels[0]) == packed
+        source.data.neg_()
+        expected.add_(rhs)
+        with fused():
+            target.add_(rhs)
+            dense_read = same_shape_dense * 2
+        assert torch.equal(target, expected)
+        assert torch.equal(dense_read, same_shape_dense * 2)
+
+
 def run_cases(setting):
     torch_dvm.disable()
     with torch.cuda.stream(torch.cuda.Stream()):
         check_scalar_fma(setting != "0")
+        check_transposed_add(setting != "0")
         if setting == "1":
             return
         check_gelu_training(setting != "0")
@@ -160,10 +187,9 @@ def run_cases(setting):
             check_case("full", False)
             return
         for case in ("full", "packed_tail", "column_store", "final_only", "five_outputs", "inplace", "scalar_store",
-                     "fanout"):
+                     "odd_width", "short_tail", "ragged_outputs", "middle_broadcast"):
             check_case(case, True)
-        for case in ("odd_width", "short_tail", "offset", "ragged_outputs", "register_pressure", "long_chain",
-                     "middle_broadcast", "half"):
+        for case in ("offset", "fanout", "register_pressure", "long_chain", "half"):
             check_case(case, False)
         check_partial_overlap()
 

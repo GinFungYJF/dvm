@@ -2565,10 +2565,35 @@ enum vPwOpId : uint32_t {
   V_PW_MAXS,
   V_PW_AXPY,
   V_PW_BROADCASTS,
+  V_PW_TRANSPOSED_BINARY,
+};
+
+// A transposed tile occupies a whole program. Keep addresses in separate
+// words so the usual code relocation can update them after code generation.
+struct vPwTransposedBinary {
+  static constexpr uint32_t kWords = 4;
+  uint64_t destination, dense, source;
+  uint32_t rows, columns, op;
+  bool half_destination, broadcast_batch;
+
+  void Encode(uint64_t *pc) const {
+    pc[0] = V_PW_TRANSPOSED_BINARY | uint64_t(op) << 8 | uint64_t(rows) << 16 |
+            uint64_t(half_destination) << 24 | uint64_t(broadcast_batch) << 25 | uint64_t(columns) << 32;
+    pc[1] = destination;
+    pc[2] = dense;
+    pc[3] = source;
+  }
+
+  static vPwTransposedBinary Decode(const uint64_t *pc) {
+    const uint64_t head = pc[0];
+    return {pc[1], pc[2], pc[3], uint32_t(head >> 16) & 0xffu, uint32_t(head >> 32), uint32_t(head >> 8) & 0xffu,
+            bool((head >> 24) & 1u), bool((head >> 25) & 1u)};
+  }
 };
 
 __aicore_inline__ uint32_t vPwWords(uint32_t id) {
   if (id <= V_PW_STORE_UNALIGN) return 3;
+  if (id == V_PW_TRANSPOSED_BINARY) return vPwTransposedBinary::kWords;
   return 1;
 }
 

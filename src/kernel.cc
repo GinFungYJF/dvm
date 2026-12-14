@@ -254,6 +254,72 @@ static const uint32_t kPwBinarySIds[kBinarySOpEnd] = {
   0, 0, 0, 0, 0, 0, V_PW_ADDS, V_PW_MULS, V_PW_DIVS, V_PW_SDIV, V_PW_MAXS, V_PW_MINS,
 };
 
+// The dense operand may be updated in place. A transposed read must never overlap the store.
+// An FP16 dense operand is widened before arithmetic and rounded on store.
+static bool BuildTransposed(const std::vector<NDObject *> &ops, Code &code) {
+  if (ops.empty() || ops.back()->obj_id_ != kStore) return false;
+  auto store = static_cast<NDStore *>(ops.back());
+  const bool half = store->type_id_ == kFloat16;
+  if ((!half && store->type_id_ != kFloat32) || (half && store->lhs_->obj_id_ != kCast)) return false;
+  auto binary = half ? store->lhs_->lhs_ : store->lhs_;
+  if (binary->obj_id_ != kBinary || binary->type_id_ != kFloat32) return false;
+  const auto type = static_cast<BinaryOp *>(binary)->GetOpType();
+  if (type != kAdd && type != kSub && type != kMul && type != kDiv) return false;
+
+  auto lhs = binary->lhs_, rhs = binary->rhs_;
+  if (lhs->obj_id_ == kViewLoad || lhs->obj_id_ == kBroadcastTo) {
+    if (type != kAdd && type != kMul) return false;
+    std::swap(lhs, rhs);
+  }
+  if (half && (lhs->obj_id_ != kCast || lhs->type_id_ != kFloat32)) return false;
+  auto input = half ? lhs->lhs_ : lhs;
+  auto source = rhs->obj_id_ == kBroadcastTo ? rhs->lhs_ : rhs;
+  if (input->obj_id_ != kLoad || input->type_id_ != store->type_id_ ||
+      source->obj_id_ != kViewLoad || source->type_id_ != kFloat32) return false;
+  for (auto obj : ops) {
+    if (obj != store && obj != store->lhs_ && obj != binary && obj != lhs && obj != rhs &&
+        obj != input && obj != source) return false;
+  }
+
+  auto dense = static_cast<NDLoad *>(input);
+  auto view = static_cast<NDViewLoad *>(source);
+  if (!dense->addr_.gm || !view->addr_.gm || !store->addr_.gm || dense->stride_ || store->stride_ ||
+      dense->offset_bytes_ || view->offset_bytes_ || store->offset_bytes_ ||
+      ((dense->flags_ | view->flags_ | store->flags_) & OBJ_FLAG_PERSISTENT_MASK & ~OBJ_FLAG_EAGER)) return false;
+  const auto &domain = *store->shape_ref_;
+  TransposeLayout layout;
+  if (dense->shape_ref_->size != domain.size || view->shape_ref_->size != domain.size ||
+      !layout.Match(domain.size, view->shape_ref_->data, view->src_stride_ref_->data, domain.data) ||
+      !std::equal(domain.data, domain.data + domain.size, dense->shape_ref_->data)) return false;
+
+  const size_t item_size = ITEM_SIZE[store->type_id_];
+  const auto dst = store->addr_.data, left = dense->addr_.data, right = view->addr_.data;
+  const auto bytes = layout.elements * item_size;
+  auto overlaps = [dst, bytes](uint64_t address, size_t size) {
+    return dst <= address ? address - dst < bytes : dst - address < size;
+  };
+  if ((dst | left) % (kPointwiseDefaultLanes * item_size) || right % alignof(float) ||
+      (dst != left && overlaps(left, bytes)) || overlaps(right, view->Size())) return false;
+
+  code.Alloc(sizeof(vPwProgram));
+  auto &program = code.GetPointwise();
+  program.elements = layout.elements;
+  program.insn_num = 1;
+  vPwTransposedBinary insn{dst, left, right, layout.rows, layout.columns, kPwBinaryIds[type], half, layout.broadcast};
+  insn.Encode(program.code);
+  store->addr_.Update(program.code + 1);
+  dense->addr_.Update(program.code + 2);
+  view->addr_.Update(program.code + 3);
+  code.data_size_ = vPwProgram::HEAD_SIZE + vPwTransposedBinary::kWords * sizeof(uint64_t);
+  code.target_ = Code::kTargetVec;
+  code.vm_type_ = Code::kVmPointwise;
+  code.threads_ = kPointwiseDefaultThreads;
+  code.lanes_ = kPointwiseDefaultLanes;
+  code.shared_bytes_ = 0;
+  code.block_dim_ = layout.elements / (layout.rows * TransposeLayout::kColumns);
+  return true;
+}
+
 class PointwiseBuilder {
  public:
   PointwiseBuilder() = default;
@@ -467,6 +533,10 @@ bool VectorKernel::TryEmitPointwise(int64_t live_peak) {
   if (setting == kSettingOff) {
     return false;
   }
+  if (!code_.wrap_ && BuildTransposed(objects_, code_)) {
+    tile_num_ = code_.block_dim_;
+    return true;
+  }
   static_assert(kObjectBulk < 64);
   constexpr uint64_t kPointwiseOpMask = 1ull << kLoad | 1ull << kStore | 1ull << kLoadDummy | 1ull << kBroadcastTo |
                                         1ull << kBroadcastS | 1ull << kUnary | 1ull << kBinary | 1ull << kBinaryS |
@@ -503,8 +573,11 @@ bool VectorKernel::TryEmitPointwise(int64_t live_peak) {
     return false;
   }
   const auto &dom_nd = dom_->nd_.dims();
+  const auto elements = dom_nd.prod();
+  // Unaligned broadcast instructions handle row boundaries, not a partial dense vector.
+  if (elements > UINT32_MAX || elements % kPointwiseDefaultLanes) return false;
   uint32_t mem_ops = 0;
-  uint32_t max_lane = 8;
+  uint32_t max_lane = elements % 8 == 0 ? 8 : kPointwiseDefaultLanes;
   for (auto op : static_ops_) {
     if ((op->flags_ & OBJ_FLAG_DEAD) || PointwiseBuilder::NeedSkip(op)) continue;
     auto acc = static_cast<NDAccess *>(op);
@@ -516,6 +589,12 @@ bool VectorKernel::TryEmitPointwise(int64_t live_peak) {
     if (!GetIndex(acc->nd_.dims(), dom_nd, plan)) {
       return false;
     }
+    // Eager inputs and outputs have concrete addresses. Workspace slots are relocated later.
+    if ((acc->flags_ & OBJ_FLAG_EAGER) && plan.type != vPwAccess::kAccBroadcastX &&
+        plan.type != vPwAccess::kAccBroadcastAll) {
+      if (acc->addr_.data % (kPointwiseDefaultLanes * sizeof(float))) return false;
+      if (acc->addr_.data % (8 * sizeof(float))) max_lane = kPointwiseDefaultLanes;
+    }
     if (max_lane == 8 && plan.type != vPwAccess::kAccDense && plan.type != vPwAccess::kAccBroadcastAll &&
         plan.ranges[0] % 8 != 0) {
       max_lane = 4;
@@ -526,8 +605,7 @@ bool VectorKernel::TryEmitPointwise(int64_t live_peak) {
     lanes = gpu::kPointwiseDefaultLanes;
     threads = gpu::kPointwiseDefaultThreads;
   } else if (setting == kSettingAuto) {
-    uint32_t thread_lanes = gpu::SelectPwThreadLanes(static_cast<uint64_t>(dom_nd.prod()),
-                                                     static_cast<uint32_t>(objects_.size()), mem_ops, max_lane);
+    uint32_t thread_lanes = gpu::SelectPwThreadLanes(elements, static_cast<uint32_t>(objects_.size()), mem_ops, max_lane);
     lanes = thread_lanes & 0xffull;
     threads = thread_lanes >> 16;
   } else {
@@ -654,12 +732,15 @@ class CodeGenHelper {
       ASSERT(static_xbuf_ + xbuf_size_ <= kernel_.local_mem_size_);
       uint64_t xbuf = static_xbuf_;
       static_xbuf_ += xbuf_size_;
+      op->flags_ |= OBJ_FLAG_STC_ALLOC;
       return xbuf;
     }
     return AllocXBuf(op);
   }
   void FreeXBuf(uint64_t xbuf, NDObject *def, NDObject *user) {
     ASSERT((xbuf & kItemSizeMask) == 0);
+    // The next tile still needs the accumulator. Its per-tile scratch can be reused.
+    if ((def->flags_ & OBJ_FLAG_STC_ALLOC) && xbuf == def->xbuf_) return;
     free_xbuf_.Push(xbuf | ITEM_SIZE[def->type_id_], user);
   }
 
@@ -1644,6 +1725,13 @@ int64_t VectorKernel::Analyze() {
 #ifdef DVM_ARCH_GPU
   int cur_live = 0;
   int peak_live = 0;
+  int reduce_count = 0;
+  auto last_use = [&](NDObject *in) {
+    if (OP_LIVE(in)) return false;
+    OP_GEN_D(in);
+    if (in->obj_id_ != kReduce) ++cur_live;
+    return true;
+  };
   for (auto it = objects_.rbegin(); it != objects_.rend(); ++it) {
     auto op = *it;
     if (!op->xbuf_ && !op->IsStore()) {
@@ -1651,25 +1739,19 @@ int64_t VectorKernel::Analyze() {
       continue;
     }
     if (auto lhs = op->lhs_) {
-      if (!OP_LIVE(lhs)) {
-        OP_GEN_D(lhs);
+      if (last_use(lhs)) {
         op->flags_ |= OBJ_FLAG_FREE_LHS;
-        cur_live++;
       }
       if (auto rhs = op->rhs_) {
-        if (!OP_LIVE(rhs)) {
-          OP_GEN_D(rhs);
+        if (last_use(rhs)) {
           op->flags_ |= OBJ_FLAG_FREE_RHS;
-          cur_live++;
         }
         if (op->flags_ & OBJ_FLAG_XHS) {
           auto xhs = static_cast<FlexOp *>(op)->xhs_;
           xhs->free_mask = 0;
           for (int i = 0; i < xhs->in_num; ++i) {
-            if (auto in = xhs->data[i]; !OP_LIVE(in)) {
-              OP_GEN_D(in);
+            if (last_use(xhs->data[i])) {
               xhs->free_mask |= (1u << i);
-              cur_live++;
             }
           }
         }
@@ -1683,11 +1765,14 @@ int64_t VectorKernel::Analyze() {
       peak_live = peak;
     }
     op->xbuf_ = 0;
-    if (!op->IsStore() && op->obj_id_ != kReduce) {
+    if (op->obj_id_ == kReduce) {
+      ++reduce_count;
+    } else if (!op->IsStore()) {
       cur_live--;
     }
   }
-  return peak_live;
+  // Tiling decides which reductions accumulate. Budget their outputs across the tile loop.
+  return peak_live + reduce_count;
 #else
   constexpr int REUSE_REJECT = -1;
   constexpr int REUSE_READY = 0;

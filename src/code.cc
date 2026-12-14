@@ -1234,6 +1234,12 @@ void DumpPointwiseProgram(std::ostringstream &oss, Code *c) {
     auto words = gpu::vPwWords(id);
     oss << "  " << i << ": ";
     switch (id) {
+      case gpu::V_PW_TRANSPOSED_BINARY: {
+        auto op = gpu::vPwTransposedBinary::Decode(code + pc);
+        oss << pw_op_names[op.op] << ".transposed." << (op.half_destination ? "fp16" : "fp32")
+            << " rows=" << op.rows << ", columns=" << op.columns << ", broadcast=" << op.broadcast_batch;
+        break;
+      }
       case gpu::V_PW_LOAD: {
         gpu::vPwAccess op;
         op.Decode(code + pc, head, op);

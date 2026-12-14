@@ -86,12 +86,20 @@ void Disable() {
 }
 
 py::dict StatsDict() {
-  const auto &s = GraphManager::Instance().GetStats();
+  auto &gm = GraphManager::Instance();
+  auto lock = gm.Lock();
+  const auto s = gm.GetStats();
+  const auto dispatch = dvm_torch::GetDispatchStats();
+  lock.unlock();
+
   py::dict d;
   d["emitted"] = s.emitted;
   d["flushes"] = s.flushes;
   d["bails"] = s.bails;
   d["stores_skipped"] = s.stores_skipped;
+  d["softmax_casts_forward"] = dispatch.softmax_casts_forward;
+  d["softmax_casts_backward"] = dispatch.softmax_casts_backward;
+  d["nll_loss_casts"] = dispatch.nll_loss_casts;
   d["codegen_us"] = s.codegen_us;
   d["launch_us"] = s.launch_us;
 
@@ -138,6 +146,11 @@ PYBIND11_MODULE(TORCH_EXTENSION_NAME, m) {
     GraphManager::Instance().Flush(r);
   }, py::arg("reason") = "Manual");
   m.def("stats", &StatsDict);
-  m.def("reset_stats", []() { GraphManager::Instance().ResetStats(); });
+  m.def("reset_stats", []() {
+    auto &gm = GraphManager::Instance();
+    auto lock = gm.Lock();
+    gm.GetStats().Reset();
+    dvm_torch::GetDispatchStats() = {};
+  });
   m.def("flush_if_pending", []() { dvm_torch::dvm_torch_flush_if_pending(); });
 }

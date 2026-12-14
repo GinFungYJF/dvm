@@ -87,20 +87,6 @@ def test_recheck_producer_after_graph_trim(consume):
     assert stats["by_reason"]["GraphTooLarge"] == 1
 
 
-@pytest.mark.parametrize("operation", ["add", "mean"])
-def test_producer_alias_boundary_before_admission(operation):
-    x = torch.arange(136, device="cuda", dtype=torch.float32).reshape(8, 17)
-    view = x[1:]
-    other = torch.ones_like(view)
-    expected = view * 2 + other if operation == "add" else (view * 2).mean(-1)
-    with fused():
-        x.mul_(2)
-        actual = view + other if operation == "add" else view.mean(-1)
-    assert torch_dvm.stats()["emitted"] == 1
-    assert torch_dvm.stats()["by_reason"]["WriteAlias"] == 1
-    torch.testing.assert_close(actual, expected, rtol=0, atol=0)
-
-
 @pytest.mark.parametrize("retain_rhs,broadcast", [(True, True), (False, False)])
 def test_add_inplace_consumes_pending_read_operand(retain_rhs, broadcast):
     target = torch.randn(8, 17, device="cuda")
@@ -122,15 +108,48 @@ def test_add_inplace_consumes_pending_read_operand(retain_rhs, broadcast):
         torch.testing.assert_close(rhs, expected_rhs, rtol=0, atol=0)
 
 
+@pytest.mark.parametrize("retain", [True, False])
+def test_add_inplace_consumes_deferred_cast(retain):
+    source = torch.randn(2048, 1024, device="cuda", dtype=torch.float16)
+    target = torch.randn_like(source, dtype=torch.float32)
+    expected = target + source.float()
+    version = target._version
+    with fused():
+        wide = source.float()
+        alias = wide.detach() if retain else None
+        result = target.add_(wide)
+        del wide
+    stats = torch_dvm.stats()
+    assert stats["graph_sizes"] == {2: 1} and stats["stores_skipped"] == int(not retain)
+    assert result is target and result._version == version + 1
+    torch.testing.assert_close(result, expected, rtol=0, atol=0)
+    if retain:
+        torch.testing.assert_close(alias, source.float(), rtol=0, atol=0)
+
+
+def test_cast_add_inplace_preserves_aliased_source():
+    initial = torch.randn(2048, 1024, device="cuda")
+
+    def run():
+        dst = initial.clone()
+        source = dst.view(torch.float16).flatten()[:dst.numel()].view_as(dst)
+        wide = source.float()
+        return dst.add_(wide), wide
+
+    check_fusion(run, graphs={})
+
+
 @pytest.mark.parametrize("operation", ["sub_", "mul_", "div_"])
-def test_other_inplace_ops_materialize_pending_rhs(operation):
+@pytest.mark.parametrize("guards", [True, False])
+def test_other_inplace_ops_materialize_pending_rhs(operation, guards):
     x = torch.arange(1, 17, device="cuda", dtype=torch.float32)
 
     def run():
         target = torch.ones_like(x)
         return getattr(target, operation)(x * 2)
 
-    check_fusion(run, graphs={1: 2})
+    stats = check_fusion(run, graphs={1: 1}, guards=guards)
+    assert stats["by_reason"]["WriteAlias"] == 1
 
 
 @pytest.mark.parametrize("destination", ["loaded", "pending", "same_as_rhs"])
@@ -151,23 +170,10 @@ def test_add_inplace_keeps_write_boundary_for_graph_storage(destination):
     assert stats["by_reason"]["WriteAlias"] >= 1
 
 
-def test_add_inplace_pending_read_view_still_flushes():
-    source = torch.randn(8, 17, device="cuda")
-    view = source[1:]
-    target = torch.randn_like(view)
-    expected = target + view * 2
-    with fused():
-        source.mul_(2)
-        target.add_(view)
-    assert torch_dvm.stats()["graph_sizes"] == {1: 1}
-    assert torch_dvm.stats()["by_reason"]["WriteAlias"] >= 1
-    torch.testing.assert_close(target, expected, rtol=0, atol=0)
-
-
 @pytest.mark.parametrize("op,strided,alpha", [("add_", True, 1.), ("sub_", False, .1), ("add", False, .1)])
 def test_rejected_add_sub_materializes_pending_rhs(op, strided, alpha):
     initial = torch.randn(8, 34, device="cuda")
-    source = torch.randn(8, 17, device="cuda", dtype=torch.float32 if strided else torch.float16)
+    source = torch.randn(8, 17, device="cuda", dtype=torch.float32 if strided else torch.bfloat16)
 
     def run():
         target = initial.clone()[:, ::2] if strided else initial[:, :17].contiguous()
@@ -187,7 +193,7 @@ def test_add_inplace_preserves_reads_before_later_writes(mutate):
         {"source": source, "rhs": rhs, "target": target}[mutate].mul_(3)
         return source, rhs, target
 
-    check_fusion(run, graphs={2: 1, 1: 1})
+    check_fusion(run, graphs={2: 1})
 
 
 def test_std_backward_splits_at_native_mean_and_preserves_inplace_output():

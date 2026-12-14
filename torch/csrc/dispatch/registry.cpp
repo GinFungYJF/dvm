@@ -18,7 +18,9 @@
 namespace dvm_torch {
 
 std::string ToString(const OpKey &k) {
-  return k.overload.empty() ? k.name : k.name + "." + k.overload;
+  auto name = k.overload.empty() ? k.name : k.name + "." + k.overload;
+  if (k.dispatch != c10::DispatchKey::CUDA) name += std::string("@") + c10::toString(k.dispatch);
+  return name;
 }
 
 Registry &GetRegistry() {

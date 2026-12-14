@@ -43,6 +43,18 @@ def test_eager_split_end(mode):
 
 
 @pytest.mark.gpu
+def test_reduce_accumulator_with_sibling_output():
+    t = Tester("eager")
+    shape = (4096, 256)
+    x = t.load(np.ones(shape, np.float32))
+    grad = t.load(np.full(shape, 3, np.float32))
+    weight = t.load(np.full(shape[-1], 5, np.float32))
+    t.store_expect(t.sum(t.mul(grad, x), [0], True), 3 * shape[0], eps=0)
+    t.store_expect(t.mul(grad, weight), 15, eps=0)
+    assert t.run_check()
+
+
+@pytest.mark.gpu
 @pytest.mark.skipif(dvm.Device.arch() != 'Gpu', reason='checks GPU pointwise code generation')
 @pytest.mark.parametrize('mode', [
     'eager', 'eager:unify_ws', 'eager:lazy,unify_ws', 'split:dyn,unify_ws',
@@ -54,8 +66,28 @@ def test_pointwise_after_reduce(mode):
     red = t.sum(t.load(a), [0], True)
     t.store_expect(t.add(t.mul(red, t.load(b)), red), a.sum(axis=0) * (b + 1))
     assert t.run_check()
-    enabled = os.environ.get('DVM_GPU_POINTWISE', '1') == '1'
-    assert ('Pointwise.fp32.ops(2)' in t.das()) == enabled
+    enabled = int(os.environ.get('DVM_GPU_POINTWISE', '1')) != 0
+    code = t.das()
+    assert ('Pointwise.fp32(' in code) == enabled
+    if enabled:
+        assert 'Mul.fp32' in code and 'Add.fp32' in code
+
+
+@pytest.mark.gpu
+@pytest.mark.skipif(dvm.Device.arch() != 'Gpu', reason='checks GPU pointwise code generation')
+@pytest.mark.parametrize("op,reference", [
+    ("add", np.add), ("sub", np.subtract), ("mul", np.multiply), ("div", np.divide),
+])
+def test_binary_transposed_input(op, reference):
+    t = Tester("eager")
+    x = np.arange(2 * 8 * 256, dtype=np.float32).reshape(2, 8, 256)
+    y = np.arange(1, 256 * 8 + 1, dtype=np.float32).reshape(256, 8)
+    rhs = t.view_load([1, 8, 256], [2048, 1, 8], y)
+    value = getattr(t, op)(t.load(x), rhs)
+    t.store_expect(value, reference(x, y.T), eps=0)
+    assert t.run_check()
+    enabled = int(os.environ.get('DVM_GPU_POINTWISE', '1')) != 0
+    assert (f'{op.capitalize()}.transposed.fp32' in t.das()) == enabled
 
 
 @pytest.mark.gpu

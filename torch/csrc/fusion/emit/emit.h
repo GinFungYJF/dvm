@@ -76,12 +76,7 @@ EmitResult EmitClamp(EmitCtx &ctx, const at::Tensor &a, const std::optional<c10:
 EmitResult EmitReduction(EmitCtx &ctx, const at::Tensor &a, at::OptionalIntArrayRef dims,
                          bool keepdim, std::optional<at::ScalarType> dtype, bool mean);
 
-/** In-place variants: the result is `self` with its storage updated. */
-EmitResult EmitBinaryInplace(EmitCtx &ctx, dvm::BinaryType op, at::Tensor &self,
-                             const at::Tensor &other, const at::Scalar &alpha = 1);
-EmitResult EmitBinaryInplaceScalar(EmitCtx &ctx, dvm::BinaryType op, at::Tensor &self,
-                                   const at::Scalar &other, const at::Scalar &alpha = 1);
-EmitResult EmitReluInplace(EmitCtx &ctx, at::Tensor &self);
+EmitResult EmitAddInplace(EmitCtx &ctx, at::Tensor &self, const at::Tensor &other, const at::Scalar &alpha);
 
 }  // namespace dvm_torch
 

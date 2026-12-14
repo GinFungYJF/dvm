@@ -479,6 +479,7 @@ def test_view_store_atomic_sum(in_shape, dims, out_shape, tile_depth, out_stride
 
 @arg_mark(plat_marks=['platform_ascend910b'], level_mark='level0', card_mark='onecard', essential_mark='essential')
 @pytest.mark.parametrize("dtype", [np.float16, np.float32])
+@pytest.mark.gpu
 def test_view_load_x_mixed_gather_workspace(dtype):
     rows, width = 65, 17
     t = Tester('vector', use_pass_opt=True)

@@ -19,6 +19,7 @@
 #include <c10/cuda/CUDACachingAllocator.h>
 #include <c10/cuda/CUDAException.h>
 #include <c10/cuda/CUDAStream.h>
+#include <vm_gpu.h>
 
 namespace dvm_torch {
 namespace {
@@ -27,6 +28,12 @@ class CudaAdapter final : public DeviceAdapter {
  public:
   bool IsDeviceTensor(const at::Tensor &t) const override {
     return t.defined() && t.is_cuda() && t.is_contiguous();
+  }
+
+  bool SupportsTransposedInput(const at::Tensor &input, at::IntArrayRef output) const override {
+    dvm::gpu::TransposeLayout layout;
+    return input.sizes().size() == output.size() &&
+           layout.Match(output.size(), input.sizes().data(), input.strides().data(), output.data());
   }
 
   int64_t DeviceIndex(const at::Tensor &t) const override { return t.get_device(); }

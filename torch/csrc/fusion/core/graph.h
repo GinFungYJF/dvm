@@ -21,6 +21,7 @@
 #include <dvm.h>
 
 #include <array>
+#include <functional>
 #include <map>
 #include <memory>
 #include <mutex>
@@ -171,17 +172,27 @@ class GraphManager {
   ScopedLock Lock();
 
   GraphKernel *Get();
+  // A native producer may absorb an adjacent operation before the next flush.
+  // The caller holds the graph lock while installing or extending it.
+  using NativeOp = std::function<void()>;
+  void DeferNative(NativeOp op);
+  // Replace a matched native producer with VM nodes under the same lock.
+  GraphKernel *PromoteNative();
+  template <typename Op>
+  Op *PendingNative() {
+    return owner_ == std::this_thread::get_id() ? pending_native_.target<Op>() : nullptr;
+  }
   /** Forget the current graph without launching (used by capture and shutdown). */
   void Discard();
   void Flush(FlushReason reason);
 
   bool NeedFlushForInputs(at::TensorList inputs, size_t writable_prefix = 0,
                           bool reuse_produced_writes = false) const;
-  bool HasPending() const;
+  // Lock-free check for either a pending VM store or a deferred native operation.
+  static bool HasPending();
 
   Stats &GetStats() { return stats_; }
   std::map<FlushReason, size_t> ReasonTotals() const;
-  void ResetStats();
 
   void SetEnabled(bool on);
 
@@ -206,6 +217,7 @@ class GraphManager {
 
   mutable std::recursive_mutex mu_;
   GraphKernel *current_{nullptr};
+  NativeOp pending_native_;
   void *current_stream_{nullptr};
   std::thread::id owner_;
   Stats stats_;

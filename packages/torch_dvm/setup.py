@@ -121,7 +121,7 @@ def fusion_extension():
     return CUDAExtension(
         name="torch_dvm._C",
         sources=[str(ROOT / s) for s in SOURCES],
-        include_dirs=[str(ROOT / "torch/csrc"), str(ROOT / "include"),
+        include_dirs=[str(ROOT / "torch/csrc"), str(ROOT / "include"), str(ROOT / "src"),
                       os.environ.get("CUDA_INCLUDE_DIR") or str(target / "include")],
         library_dirs=[os.environ.get("CUDA_LIB_DIR") or str(target / "lib")],
         extra_compile_args=["-std=c++20", "-O2", "-fvisibility=hidden"],

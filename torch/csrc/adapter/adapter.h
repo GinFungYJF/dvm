@@ -41,6 +41,7 @@ class DeviceAdapter {
   virtual ~DeviceAdapter() = default;
 
   virtual bool IsDeviceTensor(const at::Tensor &t) const = 0;
+  virtual bool SupportsTransposedInput(const at::Tensor &input, at::IntArrayRef output) const = 0;
   virtual int64_t DeviceIndex(const at::Tensor &t) const = 0;
   virtual void *CurrentStream() const = 0;
   virtual at::Tensor Allocate(c10::IntArrayRef shape, const at::TensorOptions &opts) = 0;

@@ -45,6 +45,7 @@ struct TensorEntry {
   bool has_memory_load{false};  ///< This graph contains a Load from the storage.
   int64_t offset{0};
   std::vector<int64_t> shape;
+  const dvm::IntArrayRef *strides{nullptr};  ///< Owned by GraphKernel. Null denotes a contiguous tensor.
   at::ScalarType dtype{at::ScalarType::Undefined};
   void *addr{nullptr};
 
@@ -59,7 +60,7 @@ class SideTable {
  public:
   static c10::StorageImpl *StorageOf(const at::Tensor &t);
 
-  /** Match the recorded storage, offset, element count, dtype and shape. */
+  /** Match the recorded storage, offset, dtype, shape and layout. */
   const TensorEntry *FindExact(const at::Tensor &t) const;
   /** Storage-only membership: used for write-alias detection. */
   bool ContainsStorage(const at::Tensor &t) const;
