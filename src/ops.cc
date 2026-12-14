@@ -1934,6 +1934,15 @@ void ReshapeOp::Normalize(std::vector<NDObject *> &run_ops) {
   }
 }
 
+void ReshapeOp::Inspect(Inspector &sp) {
+  size_t n = dst_shape_ref_ == nullptr ? 0 : dst_shape_ref_->size;
+  if (n == 0) {
+    sp.Error("DimRank") << "Reshape dst rank is 0.\n";
+  } else if (n > DimArray::kMaxDimSize) {
+    sp.Error("DimRank") << "Reshape dst rank " << n << " > " << DimArray::kMaxDimSize << ".\n";
+  }
+}
+
 uint64_t ReshapeOp::Emit(VectorKernel &k) {
   ASSERT(lhs_->nd_.lead_dim() == ndd_.lead_dim());
   return EmitCopy(insn_, xbuf_, lhs_->xbuf_, ndd_.stride_back() * ITEM_SIZE[type_id_]);

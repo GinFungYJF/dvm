@@ -830,6 +830,7 @@ class ReshapeOp : public CopyOp {
   uint64_t Emit(VectorKernel &k) override;
   NDObject *Clone(CloneHelper &h) override;
   void Dump(bool verbose, std::ostringstream &oss) override;
+  void Inspect(Inspector &sp) override;
 
   static void ShapeProp(NDObject *op, int64_t &sym_dim_next);
   bool VisitChangeRange(ChangeRange &range);
