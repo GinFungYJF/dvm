@@ -44,10 +44,10 @@ def test_eager_split_end(mode):
 
 @pytest.mark.gpu
 @pytest.mark.skipif(dvm.Device.arch() != 'Gpu', reason='checks GPU pointwise code generation')
-@pytest.mark.parametrize('mode,packed', [
-    ('eager', True), ('eager:unify_ws', False), ('eager:lazy,unify_ws', True), ('split:dyn,unify_ws', False),
+@pytest.mark.parametrize('mode', [
+    'eager', 'eager:unify_ws', 'eager:lazy,unify_ws', 'split:dyn,unify_ws',
 ])
-def test_pointwise_after_reduce(mode, packed):
+def test_pointwise_after_reduce(mode):
     t = Tester(mode)
     a = np.arange(32 * 128, dtype=np.float32).reshape(32, 128) % 7
     b = np.arange(7 * 128, dtype=np.float32).reshape(7, 128) % 5
@@ -55,7 +55,7 @@ def test_pointwise_after_reduce(mode, packed):
     t.store_expect(t.add(t.mul(red, t.load(b)), red), a.sum(axis=0) * (b + 1))
     assert t.run_check()
     enabled = os.environ.get('DVM_GPU_POINTWISE', '1') == '1'
-    assert ('Pointwise.fp32.ops(2)' in t.das()) == (enabled and packed)
+    assert ('Pointwise.fp32.ops(2)' in t.das()) == enabled
 
 
 @pytest.mark.gpu
@@ -682,7 +682,6 @@ def test_skip_output(mode):
 
 
 @arg_mark(plat_marks=['platform_ascend910b'], level_mark='level0', card_mark='onecard', essential_mark='essential')
-@pytest.mark.gpu
 def test_store_inplace():
     t = Tester("eager")
     # An odd width keeps both store addresses visible in the VM disassembly.

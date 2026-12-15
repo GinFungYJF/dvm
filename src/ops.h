@@ -1324,6 +1324,7 @@ class BroadcastScalarOp : public NDObject {
   uint64_t Emit(VectorKernel &k) override;
   NDObject *Clone(CloneHelper &h) override;
   void Dump(bool verbose, std::ostringstream &oss) override;
+  scode_t GetScalar() const { return scalar_; }
 
  protected:
   scode_t scalar_;

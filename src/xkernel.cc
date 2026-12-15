@@ -1667,8 +1667,7 @@ class EagerVector : public VectorKernel {
     return cube_code;
   }
 
-  uint64_t CodeGenV(bool io_bound = true) {
-    if (io_bound && TryEmitPointwise()) return 0;
+  uint64_t CodeGenV() {
     BuildDomain();
     uint64_t core_total = g_system.CoreNum();
     PrepareTiling();
@@ -1677,6 +1676,7 @@ class EagerVector : public VectorKernel {
       return 0;
     }
     const int64_t live_peak = Analyze();
+    if (TryEmitPointwise(live_peak)) return 0;
     const int64_t tile_size_limit = TileSizeLimit(live_peak);
     TileUpdate update;
     ShapeTiling(tile_size_limit, core_total, update);
@@ -2462,7 +2462,7 @@ void _SplitKernel::CodeGenR(const RelocEntry *relocs, size_t reloc_size, WsAlloc
         ctx_->Free(output->addr_.gm, GetStoreSize(output));
       }
     } else {
-      if (uint64_t ws_size = kernel->CodeGenV(!late_bind_io_ && ctx_->slot_ws_.empty()); ws_size > 0) {
+      if (uint64_t ws_size = kernel->CodeGenV(); ws_size > 0) {
         void *ws_mem;
         if (auto mem = ctx_->Alloc(ws_size)) {
           ws_mem = mem->addr;

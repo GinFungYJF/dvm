@@ -314,9 +314,9 @@ class BroadcastScalarRefOp : public BroadcastScalarOp {
  public:
   BroadcastScalarRefOp(ScalarRef *scalar, IntArrayRef *shape_ref, DataType type_id)
       : BroadcastScalarOp(0, shape_ref, type_id), scalar_ref_(scalar) {}
-  uint64_t Emit(VectorKernel &k) {
+  void Normalize(std::vector<NDObject *> &run_ops) override {
     scalar_ = EncodeScalarRef(scalar_ref_, type_id_);
-    return BroadcastScalarOp::Emit(k);
+    return BroadcastScalarOp::Normalize(run_ops);
   }
   NDObject *Clone(CloneHelper &h) override {
     auto shape_ref = h.GetClone(shape_ref_);
@@ -373,12 +373,12 @@ class BroadcastInt64ScalarRefOp : public BroadcastInt64ScalarOp {
   BroadcastInt64ScalarRefOp(ScalarRef *scalar, IntArrayRef *shape_ref)
       : BroadcastInt64ScalarOp(0, shape_ref), scalar_ref_(scalar) {}
 
-  uint64_t Emit(VectorKernel &k) override {
+  void Normalize(std::vector<NDObject *> &run_ops) override {
     ASSERT(scalar_ref_->type == kInt64);
     uint64_t scalar = static_cast<uint64_t>(scalar_ref_->i64);
     scalar_ = static_cast<scode_t>(scalar & 0xfffffffful);
     high_ = static_cast<scode_t>((scalar >> 32) & 0xfffffffful);
-    return BroadcastInt64ScalarOp::Emit(k);
+    BroadcastInt64ScalarOp::Normalize(run_ops);
   }
 
   NDObject *Clone(CloneHelper &h) override {

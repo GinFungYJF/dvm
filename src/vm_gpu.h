@@ -145,9 +145,9 @@ struct VmParam {
 };
 
 constexpr uint64_t kGpuXbufReserved = 32;
-constexpr uint32_t kPointwiseThreads = 128;
-constexpr uint32_t kPointwiseLanes = 4;
-struct PointwiseProgram;
+constexpr uint32_t kPointwiseDefaultLanes = 4;
+constexpr uint32_t kPointwiseDefaultThreads = 128;
+struct vPwProgram;
 
 struct SysConfig {
   uint64_t core_num;
@@ -157,7 +157,8 @@ struct SysConfig {
 
 int InitVM(int dev_id, SysConfig &conf);
 uint64_t SelectBlockThread(uint64_t op_num, uint64_t tile_num, uint64_t tile_size, uint32_t shared_bytes);
-int LaunchPointwise(const PointwiseProgram &program, uint32_t block_dim, void *stream);
+uint32_t SelectPwThreadLanes(uint64_t elements, uint32_t insn_num, uint32_t mem_ops, uint32_t max_lane);
+int LaunchPointwise(const vPwProgram &program, uint32_t block_dim, uint32_t threads, uint32_t lanes, void *stream);
 int LaunchVM(const VmParam &param, uint32_t block_dim, uint32_t threads, uint32_t shared_bytes, void *stream);
 }  // namespace dvm::gpu
 

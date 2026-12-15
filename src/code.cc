@@ -1198,6 +1198,144 @@ void DasBody(std::ostringstream &oss, uint8_t *bcode, uint64_t bcode_size, const
     oss << " }" << std::endl;
   }
 }
+
+#ifdef DVM_ARCH_GPU
+void DumpPointwiseProgram(std::ostringstream &oss, Code *c) {
+  static std::unordered_map<uint32_t, const char *> acc_names = {
+    {gpu::vPwAccess::kAccDense, "dense"},
+    {gpu::vPwAccess::kAccBroadcastX, "broadcast_x"},
+    {gpu::vPwAccess::kAccBroadcastY, "broadcast_y"},
+    {gpu::vPwAccess::kAccBroadcastM, "broadcast_m"},
+    {gpu::vPwAccess::kAccBroadcastAll, "broadcast_all"},
+  };
+  static std::unordered_map<uint32_t, const char *> pw_op_names = {
+    {gpu::V_PW_TANH, "Tanh"},         {gpu::V_PW_ADD, "Add"},
+    {gpu::V_PW_SUB, "Sub"},           {gpu::V_PW_MUL, "Mul"},
+    {gpu::V_PW_DIV, "Div"},           {gpu::V_PW_FMA, "Fma"},
+    {gpu::V_PW_AXPY, "Axpy"},         {gpu::V_PW_BROADCASTS, "BroadcastS"},
+    {gpu::V_PW_SQRT, "Sqrt"},         {gpu::V_PW_ABS, "Abs"},
+    {gpu::V_PW_LOG, "Log"},           {gpu::V_PW_EXP, "Exp"},
+    {gpu::V_PW_ROUND, "Round"},       {gpu::V_PW_FLOOR, "Floor"},
+    {gpu::V_PW_CEIL, "Ceil"},         {gpu::V_PW_TRUNC, "Trunc"},
+    {gpu::V_PW_ISFINITE, "IsFinite"}, {gpu::V_PW_MIN, "Min"},
+    {gpu::V_PW_MAX, "Max"},           {gpu::V_PW_MAXS, "Maxs"},
+    {gpu::V_PW_MINS, "Mins"},         {gpu::V_PW_POW, "Pow"},
+    {gpu::V_PW_ADDS, "Adds"},         {gpu::V_PW_MULS, "Muls"},
+    {gpu::V_PW_DIVS, "Divs"},         {gpu::V_PW_SDIV, "SDiv"},
+  };
+  const auto &program = c->GetPointwise();
+  oss << ".Pointwise.fp32(ops=" << program.insn_num << ", lanes=" << c->lanes_ << ", threads=" << c->threads_
+      << ") {\n";
+  auto *code = const_cast<uint64_t *>(program.code);
+  uint64_t pc = 0;
+  for (uint32_t i = 0; i < program.insn_num; ++i) {
+    uint64_t head = code[pc];
+    uint32_t id = head & 0xffu;
+    auto words = gpu::vPwWords(id);
+    oss << "  " << i << ": ";
+    switch (id) {
+      case gpu::V_PW_LOAD: {
+        gpu::vPwAccess op;
+        op.Decode(code + pc, head, op);
+        oss << "load." << acc_names[op.acc_type] << " r" << op.slot << ", " << reinterpret_cast<const void *>(op.gm);
+        break;
+      }
+      case gpu::V_PW_STORE: {
+        gpu::vPwAccess op;
+        op.Decode(code + pc, head, op);
+        oss << "store." << acc_names[op.acc_type] << " " << reinterpret_cast<void *>(op.gm) << ", r" << op.slot;
+        break;
+      }
+      case gpu::V_PW_LOAD_UNALIGN: {
+        gpu::vPwAccess op;
+        op.Decode(code + pc, head, op);
+        oss << "load." << acc_names[op.acc_type] << "_unaligned r" << op.slot << ", "
+            << reinterpret_cast<const void *>(op.gm);
+        break;
+      }
+      case gpu::V_PW_STORE_UNALIGN: {
+        gpu::vPwAccess op;
+        op.Decode(code + pc, head, op);
+        oss << "store." << acc_names[op.acc_type] << "_unaligned " << reinterpret_cast<void *>(op.gm) << ", r"
+            << op.slot;
+        break;
+      }
+      case gpu::V_PW_TANH:
+      case gpu::V_PW_SQRT:
+      case gpu::V_PW_ABS:
+      case gpu::V_PW_LOG:
+      case gpu::V_PW_EXP:
+      case gpu::V_PW_ROUND:
+      case gpu::V_PW_FLOOR:
+      case gpu::V_PW_CEIL:
+      case gpu::V_PW_TRUNC:
+      case gpu::V_PW_ISFINITE: {
+        gpu::vPwUnary op;
+        op.Decode(code + pc, head, op);
+        oss << pw_op_names[id] << ".fp32 r" << op.out_slot << ", r" << op.in_slot;
+        break;
+      }
+      case gpu::V_PW_ADDS:
+      case gpu::V_PW_MULS:
+      case gpu::V_PW_DIVS:
+      case gpu::V_PW_SDIV:
+      case gpu::V_PW_MINS:
+      case gpu::V_PW_MAXS: {
+        gpu::vPwBinaryS op;
+        op.Decode(code + pc, head, op);
+        float value;
+        std::memcpy(&value, &op.value, sizeof(value));
+        oss << pw_op_names[id] << ".fp32 r" << op.out_slot << ", ";
+        oss << "r" << op.lhs_slot << ", " << value;
+        break;
+      }
+      case gpu::V_PW_ADD:
+      case gpu::V_PW_SUB:
+      case gpu::V_PW_MUL:
+      case gpu::V_PW_DIV:
+      case gpu::V_PW_MIN:
+      case gpu::V_PW_MAX:
+      case gpu::V_PW_POW: {
+        gpu::vPwBinary op;
+        op.Decode(code + pc, head, op);
+        oss << pw_op_names[id] << ".fp32 r" << op.out_slot << ", r" << op.lhs_slot << ", r" << op.rhs_slot;
+        break;
+      }
+      case gpu::V_PW_BROADCASTS: {
+        gpu::vPwBroadcastS op;
+        op.Decode(code + pc, head, op);
+        float value;
+        std::memcpy(&value, &op.value, sizeof(value));
+        oss << "BroadcastS.fp32 r" << op.out_slot << ", " << value;
+        break;
+      }
+      case gpu::V_PW_FMA: {
+        gpu::vPwTernary op;
+        op.Decode(code + pc, head, op);
+        oss << "Fma.fp32 r" << op.out_slot << ", r" << op.lhs_slot << ", r" << op.rhs_slot << ", r" << op.xhs_slot;
+        if (op.negate_product) oss << " (negate_product)";
+        break;
+      }
+      case gpu::V_PW_AXPY: {
+        gpu::vPwAxpy op;
+        op.Decode(code + pc, head, op);
+        float value;
+        std::memcpy(&value, &op.scalar, sizeof(value));
+        oss << "Axpy.fp32 r" << op.out_slot << ", r" << op.lhs_slot << ", r" << op.rhs_slot << ", " << value;
+        oss << (op.scalar_factor ? " (factor)" : " (addend)");
+        if (op.negate_product) oss << " (negate_product)";
+        break;
+      }
+      default:
+        oss << "unknown(" << id << ")";
+        break;
+    }
+    oss << std::endl;
+    pc += words;
+  }
+  oss << "}";
+}
+#endif
 }  // namespace
 
 class DisAssembler {
@@ -1209,9 +1347,8 @@ class DisAssembler {
 #ifdef DVM_ARCH_GPU
     oss << ", threads=" << code->threads_ << ", shared_bytes=" << code->shared_bytes_ << std::endl;
     if (code->vm_type_ == Code::kVmPointwise) {
-      const auto &program = code->GetPointwise();
-      oss << prefix << ".Pointwise.fp32.ops(" << unsigned(program.count) << "), width(" << program.width
-          << "), saved(" << unsigned(program.saved) << ")";
+      oss << prefix;
+      DumpPointwiseProgram(oss, code);
       return;
     }
 #else

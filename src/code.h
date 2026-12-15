@@ -261,28 +261,19 @@ class Code : public CodeWrap {
  public:
 #ifdef DVM_ARCH_GPU
   enum VmType { kVmDefault = 0, kVmPointwise };
-
-  const gpu::PointwiseProgram &GetPointwise() const {
-    ASSERT(vm_type_ == kVmPointwise && data_size_ == sizeof(gpu::PointwiseProgram));
-    return *reinterpret_cast<const gpu::PointwiseProgram *>(data_);
-  }
-  void UpdatePointwise(const gpu::PointwiseProgram &program) {
-    static_assert(sizeof(program) <= PARAM_TABLE_LIMIT);
-    Alloc(sizeof(program));
-    std::memcpy(data_, &program, sizeof(program));
-    data_size_ = sizeof(program);
-    target_ = kTargetVec;
-    vm_type_ = kVmPointwise;
-  }
+  gpu::vPwProgram &GetPointwise() { return *reinterpret_cast<gpu::vPwProgram *>(data_); }
+  const gpu::vPwProgram &GetPointwise() const { return *reinterpret_cast<const gpu::vPwProgram *>(data_); }
   void ArchClear() {
     vm_type_ = kVmDefault;
     threads_ = 0;
     shared_bytes_ = 0;
+    lanes_ = 0;
   }
   void ArchMove(Code &other) {
     vm_type_ = other.vm_type_;
     threads_ = other.threads_;
     shared_bytes_ = other.shared_bytes_;
+    lanes_ = other.lanes_;
   }
   void ArchCombine(const Code &other) {
     if (other.threads_ > threads_) {
@@ -295,6 +286,7 @@ class Code : public CodeWrap {
   VmType vm_type_{kVmDefault};
   uint32_t threads_{0};
   uint32_t shared_bytes_{0};
+  uint32_t lanes_{0};
 #else
   void ArchClear() {}
   void ArchMove(Code &) {}

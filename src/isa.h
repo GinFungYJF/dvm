@@ -560,39 +560,6 @@ struct vAxpy {
   }
 };
 
-namespace dvm::gpu {
-constexpr int kPointwiseMaxOps = 12;
-constexpr int kPointwiseMaxInputs = 3;
-constexpr int kPointwiseSaved = 3;
-enum class Index : uint8_t { Dense, Row, Column, Scalar };
-enum class Source : uint8_t { Dense, Row, Column, Scalar, Immediate, Previous, Saved };
-enum class Arithmetic : uint8_t { Add, Sub, Mul, Div, Tanh, Fma };
-
-struct PointwiseOperand {
-  union {
-    const float *address;
-    float literal;
-    uint32_t slot;
-  };
-  Source source;
-};
-
-struct PointwiseInstruction {
-  PointwiseOperand inputs[kPointwiseMaxInputs];
-  float *output;
-  Arithmetic op;
-  Index output_index;
-  int8_t save_slot;
-  bool negate_product;
-};
-
-struct PointwiseProgram {
-  PointwiseInstruction ops[kPointwiseMaxOps];
-  uint32_t elements, width;
-  uint8_t count, saved;
-};
-}  // namespace dvm::gpu
-
 struct vBinaryWS {
   uint64_t xd;
   uint64_t xn;
@@ -2563,4 +2530,184 @@ struct vProgEntry {
 };
 
 __aicore_inline__ uint64_t vFftsSyncConfig(uint64_t mode, uint64_t event_id) { return 1ul | mode << 4 | event_id << 8; }
+
+namespace dvm::gpu {
+constexpr int kPointwiseRegs = 4;
+
+enum vPwOpId : uint32_t {
+  V_PW_LOAD = 0,
+  V_PW_STORE,
+  V_PW_LOAD_UNALIGN,
+  V_PW_STORE_UNALIGN,
+  V_PW_TANH,
+  V_PW_ADD,
+  V_PW_SUB,
+  V_PW_MUL,
+  V_PW_DIV,
+  V_PW_FMA,
+  V_PW_SQRT,
+  V_PW_ABS,
+  V_PW_LOG,
+  V_PW_EXP,
+  V_PW_ROUND,
+  V_PW_FLOOR,
+  V_PW_CEIL,
+  V_PW_TRUNC,
+  V_PW_ISFINITE,
+  V_PW_MIN,
+  V_PW_MAX,
+  V_PW_POW,
+  V_PW_ADDS,
+  V_PW_MULS,
+  V_PW_DIVS,
+  V_PW_SDIV,
+  V_PW_MINS,
+  V_PW_MAXS,
+  V_PW_AXPY,
+  V_PW_BROADCASTS,
+};
+
+__aicore_inline__ uint32_t vPwWords(uint32_t id) {
+  if (id <= V_PW_STORE_UNALIGN) return 3;
+  return 1;
+}
+
+struct vPwAccess {
+  enum AccType : uint32_t {
+    kAccDense = 0,
+    kAccBroadcastX,
+    kAccBroadcastY,
+    kAccBroadcastM,
+    kAccBroadcastAll,
+  };
+  uint32_t slot;
+  uint32_t acc_type;
+  uint32_t br0;
+  uint32_t br1;
+  uint64_t gm;
+  __aicore_inline__ void Decode(bcodeptr_t pc, uint64_t head, vPwAccess &op) {
+    op.slot = (head >> 8) & 0xffu;
+    op.acc_type = (head >> 16) & 0xffu;
+    op.gm = pc[1];
+    op.br0 = static_cast<uint32_t>(pc[2]);
+    op.br1 = static_cast<uint32_t>(pc[2] >> 32);
+  }
+  __aicore_inline__ uint32_t Encode(bcodeptr_t pc, uint32_t id, const vPwAccess &op) {
+    pc[0] = uint64_t(id) | uint64_t(op.slot) << 8 | uint64_t(op.acc_type) << 16;
+    pc[1] = op.gm;
+    pc[2] = uint64_t(op.br0) | uint64_t(op.br1) << 32;
+    return 3;
+  }
+};
+
+struct vPwUnary {
+  uint32_t in_slot;
+  uint32_t out_slot;
+  __aicore_inline__ void Decode(bcodeptr_t pc, uint64_t head, vPwUnary &op) {
+    op.out_slot = (head >> 8) & 0xffu;
+    op.in_slot = (head >> 16) & 0xffu;
+  }
+  __aicore_inline__ uint32_t Encode(bcodeptr_t pc, uint32_t id, const vPwUnary &op) {
+    pc[0] = uint64_t(id) | uint64_t(op.out_slot) << 8 | uint64_t(op.in_slot) << 16;
+    return 1;
+  }
+};
+
+struct vPwBinary {
+  uint32_t lhs_slot;
+  uint32_t rhs_slot;
+  uint32_t out_slot;
+  __aicore_inline__ void Decode(bcodeptr_t pc, uint64_t head, vPwBinary &op) {
+    op.out_slot = (head >> 8) & 0xffu;
+    op.lhs_slot = (head >> 16) & 0xffu;
+    op.rhs_slot = (head >> 24) & 0xffu;
+  }
+  __aicore_inline__ uint32_t Encode(bcodeptr_t pc, uint32_t id, const vPwBinary &op) {
+    pc[0] = uint64_t(id) | uint64_t(op.out_slot) << 8 | uint64_t(op.lhs_slot) << 16 |
+            uint64_t(op.rhs_slot) << 24;
+    return 1;
+  }
+};
+
+struct vPwBinaryS {
+  uint32_t lhs_slot;
+  uint32_t out_slot;
+  uint32_t value;
+  __aicore_inline__ void Decode(bcodeptr_t pc, uint64_t head, vPwBinaryS &op) {
+    op.out_slot = (head >> 8) & 0xffu;
+    op.lhs_slot = (head >> 16) & 0xffu;
+    op.value = static_cast<uint32_t>(head >> 32);
+  }
+  __aicore_inline__ uint32_t Encode(bcodeptr_t pc, uint32_t id, const vPwBinaryS &op) {
+    pc[0] = uint64_t(id) | uint64_t(op.out_slot) << 8 | uint64_t(op.lhs_slot) << 16 | uint64_t(op.value) << 32;
+    return 1;
+  }
+};
+
+struct vPwBroadcastS {
+  uint32_t out_slot;
+  uint32_t value;
+  __aicore_inline__ void Decode(bcodeptr_t pc, uint64_t head, vPwBroadcastS &op) {
+    op.out_slot = (head >> 8) & 0xffu;
+    op.value = static_cast<uint32_t>(head >> 32);
+  }
+  __aicore_inline__ uint32_t Encode(bcodeptr_t pc, uint32_t id, const vPwBroadcastS &op) {
+    pc[0] = uint64_t(id) | uint64_t(op.out_slot) << 8 | uint64_t(op.value) << 32;
+    return 1;
+  }
+};
+
+struct vPwTernary {
+  uint32_t lhs_slot;
+  uint32_t rhs_slot;
+  uint32_t xhs_slot;
+  uint32_t out_slot;
+  bool negate_product;
+  __aicore_inline__ void Decode(bcodeptr_t pc, uint64_t head, vPwTernary &op) {
+    op.out_slot = (head >> 8) & 0xffu;
+    op.lhs_slot = (head >> 16) & 0xffu;
+    op.rhs_slot = (head >> 24) & 0xffu;
+    op.xhs_slot = (head >> 32) & 0xffu;
+    op.negate_product = (head >> 40) & 0x1u;
+  }
+  __aicore_inline__ uint32_t Encode(bcodeptr_t pc, uint32_t id, const vPwTernary &op) {
+    pc[0] = uint64_t(id) | uint64_t(op.out_slot) << 8 | uint64_t(op.lhs_slot) << 16 |
+            uint64_t(op.rhs_slot) << 24 | uint64_t(op.xhs_slot) << 32 |
+            uint64_t(op.negate_product) << 40;
+    return 1;
+  }
+};
+
+struct vPwAxpy {
+  uint32_t lhs_slot;
+  uint32_t rhs_slot;
+  uint32_t out_slot;
+  uint32_t scalar;
+  bool scalar_factor;
+  bool negate_product;
+  __aicore_inline__ void Decode(bcodeptr_t pc, uint64_t head, vPwAxpy &op) {
+    op.out_slot = (head >> 8) & 0xfu;
+    op.lhs_slot = (head >> 12) & 0xfu;
+    op.rhs_slot = (head >> 16) & 0xfu;
+    op.scalar_factor = (head >> 20) & 0x1u;
+    op.negate_product = (head >> 21) & 0x1u;
+    op.scalar = static_cast<uint32_t>(head >> 32);
+  }
+  __aicore_inline__ uint32_t Encode(bcodeptr_t pc, uint32_t id, const vPwAxpy &op) {
+    pc[0] = uint64_t(id) | uint64_t(op.out_slot) << 8 | uint64_t(op.lhs_slot) << 12 |
+            uint64_t(op.rhs_slot) << 16 | uint64_t(op.scalar_factor) << 20 |
+            uint64_t(op.negate_product) << 21 | uint64_t(op.scalar) << 32;
+    return 1;
+  }
+};
+
+struct vPwProgram {
+  enum { HEAD_SIZE = 8 };
+  enum { INSN_SIZE = 63 };
+  uint32_t elements;
+  uint32_t insn_num;
+  uint64_t code[INSN_SIZE];
+};
+constexpr uint32_t kPointwiseMaxInsns = vPwProgram::INSN_SIZE / 3;
+}  // namespace dvm::gpu
 #endif  // _DVM_ISA_H_

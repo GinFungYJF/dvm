@@ -200,303 +200,350 @@ struct XbufPool {
 
 #ifdef DVM_ARCH_GPU
 namespace gpu {
-namespace {
-// Right-align dimensions exactly as tensor broadcasting does. Leading dimensions
-// can be flattened together only when they are all dense or all broadcast.
-bool GetIndex(const IntArrayRef &shape, const IntArrayRef &domain, Index &index) {
-  if (shape.size > domain.size) return false;
-  const size_t pad = domain.size - shape.size;
-  bool dense_rows = true;
-  bool one_row = true;
-  bool dense_columns = false;
-  bool exact = true;
-  for (size_t i = 0; i < domain.size; ++i) {
-    auto dim = i < pad ? 1 : shape.data[i - pad];
-    if (dim != 1 && dim != domain.data[i]) return false;
-    exact = exact && dim == domain.data[i];
-    if (i + 1 == domain.size) {
-      dense_columns = dim != 1;
+struct AccessPlan {
+  enum { MAX_RANGE = 3 };
+  vPwAccess::AccType type;
+  uint64_t ranges[MAX_RANGE];
+};
+
+bool GetIndex(const DimArray &shape, const DimArray &domain, AccessPlan &plan) {
+  size_t i = 0;
+  while (i < shape.size() && shape[i] == 1 && domain[i] == 1)  {
+    i++;
+  }
+  if (i == shape.size()) {
+    plan.type = vPwAccess::kAccBroadcastAll;
+    return true;
+  }
+  bool broadcast_x = shape[i] == 1;
+  bool in_broadcast = broadcast_x;
+  size_t ridx = 0;
+  plan.ranges[ridx] = domain[i++];
+  for (; i < domain.size(); ++i) {
+    if ((in_broadcast && shape[i] == 1) || (!in_broadcast && shape[i] == domain[i])) {
+      plan.ranges[ridx] *= domain[i];
+    } else if (++ridx < 2 || (ridx == 2 && in_broadcast)) {
+      in_broadcast = !in_broadcast;
+      plan.ranges[ridx] = domain[i];
     } else {
-      dense_rows = dense_rows && dim == domain.data[i];
-      one_row = one_row && dim == 1;
+      return false;
     }
   }
-  if (!dense_rows && !one_row) return false;
-  if (exact) {
-    index = Index::Dense;
-  } else if (one_row) {
-    index = dense_columns ? Index::Column : Index::Scalar;
+  if (ridx == 0) {
+    plan.type = broadcast_x ? vPwAccess::kAccBroadcastAll : vPwAccess::kAccDense;
+    return true;
+  }
+  if (ridx == 1) {
+    plan.type = broadcast_x ? vPwAccess::kAccBroadcastX : vPwAccess::kAccBroadcastY;
   } else {
-    index = Index::Row;
+    plan.type = vPwAccess::kAccBroadcastM;
   }
   return true;
 }
 
-struct Access {
-  uintptr_t address;
-  size_t bytes;
-  Index index;
-  int producer;  // -1 for a load
-  bool Overlaps(const Access &other) const {
-    return address <= other.address ? other.address - address < bytes : address - other.address < other.bytes;
-  }
+static const uint32_t kPwUnaryIds[kUnaryTypeEnd] = {
+  V_PW_SQRT, V_PW_ABS,   V_PW_LOG,   V_PW_EXP,  0,          V_PW_ISFINITE,
+  0,         V_PW_ROUND, V_PW_FLOOR, V_PW_CEIL, V_PW_TRUNC, V_PW_TANH,
 };
 
-PointwiseOperand Immediate(scode_t bits) {
-  PointwiseOperand operand{};
-  operand.source = Source::Immediate;
-  std::memcpy(&operand.literal, &bits, sizeof(float));
-  return operand;
-}
+static const uint32_t kPwBinaryIds[kBinaryTypeEnd] = {
+  0, 0, 0, 0, 0, 0, V_PW_ADD, V_PW_SUB, V_PW_MUL, V_PW_DIV, V_PW_POW, V_PW_MAX, V_PW_MIN,
+};
+
+static const uint32_t kPwBinarySIds[kBinarySOpEnd] = {
+  0, 0, 0, 0, 0, 0, V_PW_ADDS, V_PW_MULS, V_PW_DIVS, V_PW_SDIV, V_PW_MAXS, V_PW_MINS,
+};
 
 class PointwiseBuilder {
  public:
-  explicit PointwiseBuilder(PointwiseProgram &program) : program_(program) {}
-
-  bool Build(const std::vector<NDObject *> &objects) {
-    // Each instruction can introduce a load and a broadcast per input, plus one store.
-    if (objects.size() > (2 * kPointwiseMaxInputs + 2) * kPointwiseMaxOps) return false;
-    int64_t domain_bytes = 0;
+  PointwiseBuilder() = default;
+  uint32_t Build(const std::vector<NDObject *> &objects, NDObject *dom, vPwProgram &program, uint32_t lanes) {
+    auto &domain = dom->nd_.dims();
+    uint32_t insn_num = 0;
+    AssignSlots(objects);
+    const auto elements = dom->nd_.dims().prod();
+    program.elements = static_cast<uint32_t>(elements);
+    uint64_t *pc = program.code;
     for (auto op : objects) {
-      if (op->type_id_ != kFloat32) return false;
-      if (op->obj_id_ == kStore) {
-        const auto bytes = op->Size();
-        if (bytes > domain_bytes || (bytes == domain_bytes && op->shape_ref_->size > domain_.size)) {
-          domain_bytes = bytes;
-          domain_ = *op->shape_ref_;
-        }
-      }
-    }
-    const auto elements = domain_bytes / sizeof(float);
-    if (elements == 0 || elements > std::numeric_limits<int32_t>::max()) return false;
-    program_.elements = static_cast<uint32_t>(elements);
-    program_.width = domain_.size ? domain_.data[domain_.size - 1] : 1;
-    if (program_.width % kPointwiseLanes != 0) return false;
-    for (auto op : objects) {
+      if (op->flags_ & OBJ_FLAG_DEAD || NeedSkip(op)) continue;
       switch (op->obj_id_) {
-        case kLoad:
-          if (!AddAccess(op, -1)) return false;
+        case kBroadcastS:
+          pc += EmitBroadcastS(pc, op, static_cast<BroadcastScalarOp *>(op)->GetScalar());
           break;
-        case kStore: {
-          int producer = Find(op->lhs_);
-          if (producer < 0 || program_.ops[producer].output || !AddAccess(op, producer)) return false;
+        case kLoad: {
+          AccessPlan plan;
+          GetIndex(op->nd_.dims(), domain, plan);
+          pc += EmitAccess(pc, false, static_cast<uint32_t>(op->xbuf_), plan, static_cast<NDAccess *>(op), lanes);
           break;
         }
-        case kBroadcastTo:
-          // The binary normalizer inserts these right-aligned broadcasts.
-          if (op->CheckFlag(OBJ_FLAG_EAGER)) return false;
+        case kStore: {
+          AccessPlan plan;
+          GetIndex(op->nd_.dims(), domain, plan);
+          pc += EmitAccess(pc, true, Resolve(op->lhs_), plan, static_cast<NDAccess *>(op), lanes);
           break;
+        }
         case kUnary:
-        case kBinary:
-        case kBinaryS:
-        case kFma:
-          if (!AddInstruction(op)) return false;
+          pc += EmitUnary(pc, op, kPwUnaryIds[static_cast<UnaryOp *>(op)->GetOpType()], Resolve(op->lhs_));
           break;
+        case kBinaryS: {
+          auto *bs = static_cast<BinaryScalarOp *>(op);
+          pc += EmitBinaryS(pc, op, kPwBinarySIds[bs->GetOpType()], Resolve(op->lhs_), bs->GetScalar());
+          break;
+        }
+        case kBinary: {
+          uint32_t lhs = Resolve(op->lhs_);
+          uint32_t rhs = Resolve(op->rhs_);
+          auto *binary = static_cast<BinaryOp *>(op);
+          if (binary->GetOpType() == BinaryOp::kAxpy) {
+            auto *axpy = static_cast<AxpyOp *>(op);
+            pc += EmitAxpy(pc, op, lhs, rhs, axpy->GetScalar(), axpy->IsScalarFactor(), axpy->NegateProduct());
+          } else {
+            pc += EmitBinary(pc, op, kPwBinaryIds[binary->GetOpType()], lhs, rhs);
+          }
+          break;
+        }
+        case kPower: {
+          uint32_t lhs = Resolve(op->lhs_);
+          uint32_t rhs = Resolve(op->rhs_);
+          pc += EmitBinary(pc, op, V_PW_POW, lhs, rhs);
+          break;
+        }
+        case kFma: {
+          auto *fma = static_cast<FmaOp *>(op);
+          uint32_t lhs = Resolve(fma->lhs_);
+          uint32_t rhs = Resolve(fma->rhs_);
+          uint32_t xhs = Resolve(fma->Addend());
+          pc += EmitFma(pc, op, lhs, rhs, xhs, fma->NegateProduct());
+          break;
+        }
         default:
-          return false;
+          ASSERT(false);
       }
+      insn_num++;
     }
-    return program_.count >= 2 && AliasesSafe() && AssignSavedSlots();
+    program.insn_num = insn_num;
+    return pc - program.code;
   }
+
+  static bool NeedSkip(NDObject *op) { return (1ull << op->obj_id_) & (1ull << kLoadDummy | 1ull << kBroadcastTo); }
 
  private:
-  int Find(const NDObject *op) const {
-    for (int i = program_.count - 1; i >= 0; --i) {
-      if (results_[i] == op) return i;
-    }
-    return -1;
-  }
-
-  bool AddAccess(NDObject *op, int producer) {
-    Index index;
-    if (!GetIndex(*op->shape_ref_, domain_, index)) return false;
-    const auto access = static_cast<NDAccess *>(op);
-    if ((op->flags_ & OBJ_FLAG_PERSISTENT_MASK & ~OBJ_FLAG_EAGER) || access->stride_ || access->offset_bytes_ ||
-        access_count_ == std::size(accesses_)) return false;
-    auto data = static_cast<float *>(access->addr_.gm);
-    const auto address = reinterpret_cast<uintptr_t>(data);
-    const bool packed = index == Index::Dense || index == Index::Column;
-    const auto alignment = packed ? kPointwiseLanes * sizeof(float) : alignof(float);
-    if (!address || address % alignment) return false;
-    const auto bytes = index == Index::Dense ? program_.elements * sizeof(float) : static_cast<size_t>(op->Size());
-    accesses_[access_count_++] = {address, bytes, index, producer};
-    if (producer >= 0) {
-      program_.ops[producer].output = data;
-      program_.ops[producer].output_index = index;
-    }
-    return true;
-  }
-
-  bool AliasesSafe() const {
-    for (size_t i = 0; i < access_count_; ++i) {
-      const auto &out = accesses_[i];
-      if (out.producer < 0) continue;
-      for (size_t j = 0; j < access_count_; ++j) {
-        const auto &other = accesses_[j];
-        if (i == j || !out.Overlaps(other)) continue;
-        // Only the final instruction can update a dense input in place. Every
-        // thread reads its own old element before writing that same element.
-        if (other.producer >= 0 || j > i || out.producer != program_.count - 1 ||
-            out.index != Index::Dense || other.index != Index::Dense || out.address != other.address) return false;
-      }
-    }
-    return true;
-  }
-
-  bool Operand(NDObject *op, PointwiseOperand &operand) {
-    while (op->obj_id_ == kBroadcastTo) op = op->lhs_;
-    if (op->obj_id_ == kLoad) {
-      Index index;
-      if (!GetIndex(*op->shape_ref_, domain_, index)) return false;
-      switch (index) {
-        case Index::Dense:
-          operand.source = Source::Dense;
-          break;
-        case Index::Row:
-          operand.source = Source::Row;
-          break;
-        case Index::Column:
-          operand.source = Source::Column;
-          break;
-        case Index::Scalar:
-          operand.source = Source::Scalar;
-          break;
-      }
-      operand.address = static_cast<const float *>(static_cast<NDAccess *>(op)->addr_.gm);
-      return true;
-    }
-    int producer = Find(op);
-    if (producer < 0) return false;
-    if (producer == program_.count - 1) {
-      operand.source = Source::Previous;
-    } else {
-      operand.source = Source::Saved;
-      operand.slot = producer;  // Resolved once all uses are known.
-    }
-    return true;
-  }
-
-  bool AssignSavedSlots() {
-    // Walk backwards from the last reader to its producer. At one instruction
-    // a dying input and its result can share a slot: all reads precede Save.
-    std::array<bool, kPointwiseSaved> live{};
-    for (int pc = program_.count - 1; pc >= 0; --pc) {
-      auto &insn = program_.ops[pc];
-      if (insn.save_slot >= 0) live[insn.save_slot] = false;
-      for (auto &input : insn.inputs) {
-        if (input.source != Source::Saved) continue;
-        auto &slot = program_.ops[input.slot].save_slot;
-        if (slot < 0) {
-          auto free = std::find(live.begin(), live.end(), false);
-          if (free == live.end()) return false;
-          slot = static_cast<int8_t>(free - live.begin());
-          *free = true;
-          program_.saved = std::max<int>(program_.saved, slot + 1);
-        }
-        input.slot = slot;
-      }
-    }
-    return true;
-  }
-
-  bool AddInstruction(NDObject *op) {
-    if (program_.count == kPointwiseMaxOps) return false;
-    auto &insn = program_.ops[program_.count];
-    auto &inputs = insn.inputs;
-    insn.save_slot = -1;
-    if (!Operand(op->lhs_, inputs[0])) return false;
-    switch (op->obj_id_) {
-      case kUnary:
-        if (static_cast<UnaryOp *>(op)->GetOpType() != kTanh) return false;
-        insn.op = Arithmetic::Tanh;
-        break;
-      case kFma: {
-        auto *fma = static_cast<FmaOp *>(op);
-        if (!Operand(op->rhs_, inputs[1]) || !Operand(fma->Addend(), inputs[2])) return false;
-        insn.op = Arithmetic::Fma;
-        insn.negate_product = fma->NegateProduct();
-        break;
-      }
-      case kBinary:
-        if (!Operand(op->rhs_, inputs[1])) return false;
-        switch (static_cast<BinaryOp *>(op)->GetOpType()) {
-          case BinaryOp::kAxpy: {
-            auto *fma = static_cast<AxpyOp *>(op);
-            inputs[2] = Immediate(fma->GetScalar());
-            if (fma->IsScalarFactor()) std::swap(inputs[1], inputs[2]);
-            insn.op = Arithmetic::Fma;
-            insn.negate_product = fma->NegateProduct();
+  void AssignSlots(const std::vector<NDObject *> &objects) {
+    std::array<bool, kPointwiseRegs> regs{};
+    auto use = [this, &regs](NDObject *obj) {
+      obj = ResolveObj(obj);
+      if (obj->xbuf_ == kPointwiseRegs) {
+        for (uint32_t i = 0; i < kPointwiseRegs; ++i) {
+          if (!regs[i]) {
+            regs[i] = true;
+            obj->xbuf_ = i;
             break;
           }
-          case kAdd:
-            insn.op = Arithmetic::Add;
-            break;
-          case kSub:
-            insn.op = Arithmetic::Sub;
-            break;
-          case kMul:
-            insn.op = Arithmetic::Mul;
-            break;
-          case kDiv:
-            insn.op = Arithmetic::Div;
-            break;
-          default:
-            return false;
         }
-        break;
-      case kBinaryS: {
-        auto *scalar = static_cast<BinaryScalarOp *>(op);
-        if (scalar->IsScalarRef()) return false;
-        inputs[1] = Immediate(scalar->GetScalar());
-        switch (scalar->GetOpType()) {
-          case kAdds:
-            insn.op = Arithmetic::Add;
-            break;
-          case kMuls:
-            insn.op = Arithmetic::Mul;
-            break;
-          case ksDiv:
-            std::swap(inputs[0], inputs[1]);
-            [[fallthrough]];
-          case kDivs:
-            insn.op = Arithmetic::Div;
-            break;
-          default:
-            return false;
-        }
-        break;
       }
-      default:
-        return false;
+    };
+    auto define = [&regs](NDObject *obj) {
+      auto slot = static_cast<uint32_t>(obj->xbuf_);
+      ASSERT(slot < kPointwiseRegs);
+      regs[slot] = false;
+    };
+    for (auto op : objects) {
+      op->xbuf_ = kPointwiseRegs;
     }
-    results_[program_.count++] = op;
-    return true;
+    for (auto it = objects.rbegin(); it != objects.rend(); ++it) {
+      auto op = *it;
+      if (op->flags_ & OBJ_FLAG_DEAD || NeedSkip(op)) continue;
+      if (op->lhs_ == nullptr || op->obj_id_ == kBroadcastS) {
+        define(op);
+      } else if (op->rhs_ == nullptr) {
+        if (op->obj_id_ != kStore) {
+          define(op);
+        }
+        use(op->lhs_);
+      } else {
+        define(op);
+        use(op->lhs_);
+        use(op->rhs_);
+        if (op->flags_ & OBJ_FLAG_XHS) {
+          use(static_cast<FmaOp *>(op)->Addend());
+        }
+      }
+    }
   }
 
-  PointwiseProgram &program_;
-  IntArrayRef domain_;
-  NDObject *results_[kPointwiseMaxOps];
-  Access accesses_[(kPointwiseMaxInputs + 1) * kPointwiseMaxOps];
-  size_t access_count_{0};
-};
+  NDObject *ResolveObj(NDObject *op) {
+    while (op->obj_id_ == kBroadcastTo) op = op->lhs_;
+    return op;
+  }
 
-}  // namespace
+  uint32_t Resolve(NDObject *op) { return static_cast<uint32_t>(ResolveObj(op)->xbuf_); }
+
+  uint32_t EmitAccess(uint64_t *pc, bool is_store, uint32_t slot, const AccessPlan &plan, NDAccess *access,
+                      uint32_t lanes) {
+    uint32_t id = is_store ? V_PW_STORE : V_PW_LOAD;
+    if (plan.type != vPwAccess::kAccDense && plan.type != vPwAccess::kAccBroadcastAll && plan.ranges[0] % lanes != 0) {
+      ASSERT(lanes == 4);
+      id = is_store ? V_PW_STORE_UNALIGN : V_PW_LOAD_UNALIGN;
+    }
+    vPwAccess op{};
+    op.slot = slot;
+    op.acc_type = plan.type;
+    if (plan.type == vPwAccess::kAccBroadcastX) {
+      op.br0 = plan.ranges[0];
+    } else if (plan.type == vPwAccess::kAccBroadcastY) {
+      op.br0 = plan.ranges[0];
+    } else if (plan.type == vPwAccess::kAccBroadcastM) {
+      op.br0 = plan.ranges[0];
+      op.br1 = plan.ranges[1];
+    }
+    op.gm = access->addr_.data;
+    access->addr_.Update(pc + 1);
+    return vPwAccess::Encode(pc, id, op);
+  }
+
+  uint32_t EmitBroadcastS(uint64_t *pc, NDObject *op, scode_t bits) {
+    vPwBroadcastS insn;
+    insn.out_slot = static_cast<uint32_t>(op->xbuf_);
+    insn.value = bits;
+    return vPwBroadcastS::Encode(pc, V_PW_BROADCASTS, insn);
+  }
+
+  uint32_t EmitUnary(uint64_t *pc, NDObject *op, uint32_t id, uint32_t in) {
+    vPwUnary insn;
+    insn.in_slot = in;
+    insn.out_slot = static_cast<uint32_t>(op->xbuf_);
+    return vPwUnary::Encode(pc, id, insn);
+  }
+
+  uint32_t EmitBinary(uint64_t *pc, NDObject *op, uint32_t id, uint32_t lhs, uint32_t rhs) {
+    vPwBinary insn;
+    insn.lhs_slot = lhs;
+    insn.rhs_slot = rhs;
+    insn.out_slot = static_cast<uint32_t>(op->xbuf_);
+    return vPwBinary::Encode(pc, id, insn);
+  }
+
+  uint32_t EmitBinaryS(uint64_t *pc, NDObject *op, uint32_t id, uint32_t lhs, scode_t bits) {
+    vPwBinaryS insn;
+    insn.lhs_slot = lhs;
+    insn.out_slot = static_cast<uint32_t>(op->xbuf_);
+    insn.value = bits;
+    return vPwBinaryS::Encode(pc, id, insn);
+  }
+
+  uint32_t EmitFma(uint64_t *pc, NDObject *op, uint32_t lhs, uint32_t rhs, uint32_t xhs, bool negate) {
+    vPwTernary insn;
+    insn.lhs_slot = lhs;
+    insn.rhs_slot = rhs;
+    insn.xhs_slot = xhs;
+    insn.out_slot = static_cast<uint32_t>(op->xbuf_);
+    insn.negate_product = negate;
+    return vPwTernary::Encode(pc, V_PW_FMA, insn);
+  }
+
+  uint32_t EmitAxpy(uint64_t *pc, NDObject *op, uint32_t lhs, uint32_t rhs, scode_t bits, bool scalar_factor,
+                    bool negate) {
+    vPwAxpy insn{};
+    insn.lhs_slot = lhs;
+    insn.rhs_slot = rhs;
+    insn.out_slot = static_cast<uint32_t>(op->xbuf_);
+    insn.scalar = bits;
+    insn.scalar_factor = scalar_factor;
+    insn.negate_product = negate;
+    return vPwAxpy::Encode(pc, V_PW_AXPY, insn);
+  }
+};
 }  // namespace gpu
 
-bool VectorKernel::TryEmitPointwise() {
-  static const bool enabled = [] {
-    const char *setting = std::getenv("DVM_GPU_POINTWISE");
-    return setting == nullptr || std::strcmp(setting, "1") == 0;
+bool VectorKernel::TryEmitPointwise(int64_t live_peak) {
+  using namespace gpu;
+  constexpr uint32_t kSettingOff = 0;
+  constexpr uint32_t kSettingOn = 1;
+  constexpr uint32_t kSettingAuto = 2;
+  static const uint32_t setting = [] {
+    const char *env = std::getenv("DVM_GPU_POINTWISE");
+    return env == nullptr ? 1 : std::stoull(env);
   }();
-  if (!enabled || code_.wrap_) return false;
-  gpu::PointwiseProgram program{};
-  if (!gpu::PointwiseBuilder(program).Build(objects_)) return false;
-
-  code_.Clear();
-  code_.UpdatePointwise(program);
-  code_.threads_ = gpu::kPointwiseThreads;
+  if (setting == kSettingOff) {
+    return false;
+  }
+  static_assert(kObjectBulk < 64);
+  constexpr uint64_t kPointwiseOpMask = 1ull << kLoad | 1ull << kStore | 1ull << kLoadDummy | 1ull << kBroadcastTo |
+                                        1ull << kBroadcastS | 1ull << kUnary | 1ull << kBinary | 1ull << kBinaryS |
+                                        1ull << kFma | 1ull << kPower;
+  if (live_peak > kPointwiseRegs || dom_->type_id_ != kFloat32 || max_type_ != min_type_) {
+    return false;
+  }
+  size_t skip_num = 0;
+  for (auto op : objects_) {
+    if ((op->flags_ & OBJ_FLAG_DEAD) || PointwiseBuilder::NeedSkip(op)) {
+      skip_num++;
+      continue;
+    }
+    if (op->type_id_ != kFloat32 || ((kPointwiseOpMask >> op->obj_id_) & 1ull) == 0) return false;
+    switch (op->obj_id_) {
+      case kUnary:
+        if (!kPwUnaryIds[static_cast<UnaryOp *>(op)->GetOpType()]) return false;
+        break;
+      case kBinary:
+        if (const auto *b = static_cast<BinaryOp *>(op);
+            b->GetOpType() != BinaryOp::kAxpy && !kPwBinaryIds[b->GetOpType()]) {
+          return false;
+        }
+        break;
+      case kBinaryS:
+        if (auto b = static_cast<BinaryScalarOp *>(op); b->IsScalarRef() || !kPwBinarySIds[b->GetOpType()])
+          return false;
+        break;
+      default:
+        break;
+    }
+  }
+  if (objects_.size() - skip_num > kPointwiseMaxInsns) {
+    return false;
+  }
+  const auto &dom_nd = dom_->nd_.dims();
+  uint32_t mem_ops = 0;
+  uint32_t max_lane = 8;
+  for (auto op : static_ops_) {
+    if ((op->flags_ & OBJ_FLAG_DEAD) || PointwiseBuilder::NeedSkip(op)) continue;
+    auto acc = static_cast<NDAccess *>(op);
+    if ((acc->flags_ & OBJ_FLAG_LOAD_BIND) || acc->stride_ || acc->offset_bytes_) {
+      return false;
+    }
+    mem_ops++;
+    gpu::AccessPlan plan;
+    if (!GetIndex(acc->nd_.dims(), dom_nd, plan)) {
+      return false;
+    }
+    if (max_lane == 8 && plan.type != vPwAccess::kAccDense && plan.type != vPwAccess::kAccBroadcastAll &&
+        plan.ranges[0] % 8 != 0) {
+      max_lane = 4;
+    }
+  }
+  uint32_t lanes, threads;
+  if (setting == kSettingOn) {
+    lanes = gpu::kPointwiseDefaultLanes;
+    threads = gpu::kPointwiseDefaultThreads;
+  } else if (setting == kSettingAuto) {
+    uint32_t thread_lanes = gpu::SelectPwThreadLanes(static_cast<uint64_t>(dom_nd.prod()),
+                                                     static_cast<uint32_t>(objects_.size()), mem_ops, max_lane);
+    lanes = thread_lanes & 0xffull;
+    threads = thread_lanes >> 16;
+  } else {
+    lanes = std::min(setting & 0xffu, max_lane);
+    threads = setting >> 8;
+  }
+  code_.Alloc(sizeof(gpu::vPwProgram));
+  code_.target_ = Code::kTargetVec;
+  auto &program = code_.GetPointwise();
+  uint32_t used_words = gpu::PointwiseBuilder().Build(objects_, dom_, program, lanes);
+  code_.data_size_ = gpu::vPwProgram::HEAD_SIZE + used_words * sizeof(uint64_t);
+  code_.vm_type_ = Code::kVmPointwise;
+  code_.threads_ = threads;
+  code_.lanes_ = lanes;
   code_.shared_bytes_ = 0;
-  code_.block_dim_ = CeilDiv<uint32_t>(program.elements, gpu::kPointwiseThreads * gpu::kPointwiseLanes);
+  code_.block_dim_ = CeilDiv<uint32_t>(program.elements, threads * lanes);
   tile_num_ = code_.block_dim_;
   return true;
 }
@@ -2586,6 +2633,9 @@ uint64_t VKernelS::CodeGen() {
   uint64_t core_limit = g_system.CoreNum();
   int64_t tile_size_limit = TileSizeLimit(live_peak);
   if (likely(tiles_.empty())) {
+    if (TryEmitPointwise(live_peak)) {
+      return 0;
+    }
     TileUpdate update;
     ShapeTiling(tile_size_limit, core_limit, update);
     if (TryDupTiling(update, tile_size_limit)) {

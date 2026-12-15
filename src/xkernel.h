@@ -345,7 +345,11 @@ class _SplitKernel : public VKernel {
 
   void InitStoreInfo(NDObject *store, int area = -1) {
     InitObjInfo(store, area);
+#ifdef DVM_ARCH_GPU
+    SetStoreSize(store, RoundUp<uint64_t>(store->Size(), 512ul));
+#else
     SetStoreSize(store, store->Size());
+#endif
     SetStoreInplace(store, 0);
     SetRecentLoad(static_cast<NDAccess *>(store), nullptr);
   }
@@ -373,7 +377,6 @@ class _SplitKernel : public VKernel {
   std::vector<EagerVector *> kernels_;
   int area_used_{0};
   int kernel_used_{0};
-  bool late_bind_io_{false};
   union {
     uint64_t extern_code_data_{0};
     void *extern_code_;
@@ -425,7 +428,7 @@ class SplitGraphD : public _SplitGraph {
 
 class SplitGraphS : public _SplitGraph {
  public:
-  SplitGraphS(uint32_t flags) : _SplitGraph(flags) { late_bind_io_ = true; }
+  SplitGraphS(uint32_t flags) : _SplitGraph(flags) {}
   void Normalize() override;
   void CodeGenR(const RelocEntry *relocs, size_t reloc_size, WsAllocator *ws_alloc) override;
 
