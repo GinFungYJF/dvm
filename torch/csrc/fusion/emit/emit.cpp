@@ -522,7 +522,7 @@ EmitResult EmitUnary(EmitCtx &ctx, dvm::UnaryType op, const at::Tensor &a) {
   if (!Eligible(a)) {
     return std::nullopt;
   }
-  if (op == dvm::kTanh && (a.scalar_type() != at::kFloat || a.numel() == 0 || a.is_neg() || a.is_conj())) {
+  if (op == dvm::kTanh && (a.numel() == 0 || a.is_neg() || a.is_conj())) {
     return std::nullopt;
   }
   // Two separate constraints on integers:

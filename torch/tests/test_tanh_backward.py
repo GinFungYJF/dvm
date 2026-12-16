@@ -35,7 +35,15 @@ def test_tanh_fuses_with_its_producer_and_preserves_fp32_bits():
 
 
 @arg_mark(plat_marks=['platform_gpu'], level_mark='level0', card_mark='onecard', essential_mark='essential')
-@pytest.mark.parametrize("dtype,graphs", [(torch.float16, {1: 1}), (torch.int32, {1: 1}), (torch.float64, {})])
+@pytest.mark.parametrize("dtype,width", [(torch.float16, 253), (torch.bfloat16, 256)])
+def test_tanh_rounds_before_continuing(dtype, width):
+    x = torch.linspace(-3, 3, 32 * width, device="cuda", dtype=dtype).view(32, width)
+    y = torch.linspace(-1, 1, width, device="cuda", dtype=dtype)
+    check_fusion(lambda: ((x * y).tanh() + y) * .125, graphs={4: 1})
+
+
+@arg_mark(plat_marks=['platform_gpu'], level_mark='level0', card_mark='onecard', essential_mark='essential')
+@pytest.mark.parametrize("dtype,graphs", [(torch.int32, {1: 1}), (torch.float64, {})])
 def test_tanh_native_dtype_fallback(dtype, graphs):
     x = torch.arange(-17, 18, device="cuda", dtype=dtype)
     check_fusion(lambda: (x * x).tanh(), graphs=graphs)

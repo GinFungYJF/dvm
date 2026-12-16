@@ -1330,9 +1330,10 @@ NDObject *Kernel::MultiLoad(void *addr, IntArrayRef *shape, DataType type, const
 template <UnaryType op_type>
 NDObject *Kernel::Unary(NDObject *input) {
   if constexpr (op_type == UnaryType::kTanh) {
-    if (g_system.Arch() != kAiCore_Gpu || input->type_id_ != kFloat32) {
-      return TanhFallback(this, input);
+    if (g_system.Arch() == kAiCore_Gpu && IsFloatType(input->type_id_)) {
+      return AppendUnary(kernel_, op_type, input);
     }
+    return TanhFallback(this, input);
   }
   if constexpr (op_type == UnaryType::kSigmoid) {
     if (g_system.Arch() == kAiCore_Gpu && IsFloatType(input->type_id_)) {

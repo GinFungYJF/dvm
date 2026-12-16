@@ -1623,6 +1623,18 @@ __device__ __forceinline__ void RunOp(VmCtx &ctx, uint64_t *pc, uint64_t head, u
       UnaryOp<F32Tag>(ctx, NarrowU32(op.xd), NarrowU32(op.xn), NarrowU32(op.count), TanhOp{});
       break;
     }
+    case F_TANH_FP16: {
+      vUnary op;
+      vUnary::Decode(pc, head, op);
+      UnaryOp<F16Tag>(ctx, NarrowU32(op.xd), NarrowU32(op.xn), NarrowU32(op.count), TanhOp{});
+      break;
+    }
+    case F_TANH_BF16: {
+      vUnary op;
+      vUnary::Decode(pc, head, op);
+      UnaryOp<BF16Tag>(ctx, NarrowU32(op.xd), NarrowU32(op.xn), NarrowU32(op.count), TanhOp{});
+      break;
+    }
     case F_SIGMOID: {
       vUnary op;
       vUnary::Decode(pc, head, op);

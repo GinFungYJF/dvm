@@ -1081,6 +1081,8 @@ std::unordered_map<uint64_t, std::tuple<DumpFunc *, std::string, std::string>> o
   {V_CUSTOM, {&DumpCustom, "Custom", "x"}},
   {V_FMA, {&DumpFma, "Fma", "fp32"}},
   {V_TANH, {&DumpUnary, "Tanh", "fp32"}},
+  {V_TANH_FP16, {&DumpUnary, "Tanh", "fp16"}},
+  {V_TANH_BF16, {&DumpUnary, "Tanh", "bf16"}},
   {V_SIGMOID, {&DumpUnary, "Sigmoid", "fp32"}},
   {V_SIGMOID_FP16, {&DumpUnary, "Sigmoid", "fp16"}},
   {V_SIGMOID_BF16, {&DumpUnary, "Sigmoid", "bf16"}},
