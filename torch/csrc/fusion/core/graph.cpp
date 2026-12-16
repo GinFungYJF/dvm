@@ -68,14 +68,6 @@ GraphKernel::GraphKernel() { kernel_.Reset(dvm::kEager, dvm::kUnifyWS); }
 
 GraphKernel::~GraphKernel() = default;
 
-void GraphKernel::AppendSignature(const std::string &op) {
-  has_state_ = true;
-  if (!signature_.empty()) {
-    signature_.push_back(';');
-  }
-  signature_ += op;
-}
-
 dvm::IntArrayRef *GraphKernel::HoldShape(at::IntArrayRef shape) {
   has_state_ = true;
   if (used_shapes_ == shapes_.size()) shapes_.emplace_back();
@@ -266,7 +258,6 @@ void GraphKernel::Reset() {
   pending_stores_.clear();
   used_shapes_ = 0;
   table_.Clear();
-  signature_.clear();
   has_state_ = false;
   in_flush_ = false;
   emitted_ops_ = 0;

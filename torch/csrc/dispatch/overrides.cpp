@@ -240,7 +240,6 @@ void TryPromoteCast(GraphManager &gm, const at::Tensor &self, const at::Tensor &
   auto input = std::move(cast->input);
   auto *graph = gm.PromoteCast();
   graph->Write(other, graph->GetKernel().Cast(graph->Read(input), dvm::kFloat32));
-  graph->AppendSignature(kToCopy.name);
 }
 
 }  // namespace
@@ -312,7 +311,7 @@ EmitResult DispatchBinary(const OpKey &key, dvm::BinaryType op, const at::Tensor
     if (!Prepare(key, {a}, &k) || ScalarPromotesAddSub(op, a, b)) {
       return std::nullopt;
     }
-    EmitCtx ctx{k, key.name.c_str()};
+    EmitCtx ctx{k};
     if (op == dvm::kDiv && !a.is_contiguous()) {
       return EmitExpandedDiv(ctx, a, b.item());
     }
@@ -322,7 +321,7 @@ EmitResult DispatchBinary(const OpKey &key, dvm::BinaryType op, const at::Tensor
     if (!Prepare(key, {b}, &k) || ScalarPromotesAddSub(op, b, a)) {
       return std::nullopt;
     }
-    EmitCtx ctx{k, key.name.c_str()};
+    EmitCtx ctx{k};
     return EmitBinaryScalarLhs(ctx, op, a.item(), b, alpha);
   }
   if (!Prepare(key, {a, b}, &k)) {
@@ -333,7 +332,7 @@ EmitResult DispatchBinary(const OpKey &key, dvm::BinaryType op, const at::Tensor
   if (op == dvm::kAdd && !k->HasPendingProducer(a) && !k->HasPendingProducer(b)) {
     return std::nullopt;
   }
-  EmitCtx ctx{k, key.name.c_str()};
+  EmitCtx ctx{k};
   return EmitBinary(ctx, op, a, b, alpha);
 }
 
@@ -351,7 +350,7 @@ EmitResult DispatchAddInplace(const OpKey &key, at::Tensor &self, const at::Tens
   if (!Prepare(key, {self, other}, &k, 1) || (contiguous && !k->HasPendingProducer(other))) {
     return std::nullopt;
   }
-  EmitCtx ctx{k, key.name.c_str()};
+  EmitCtx ctx{k};
   return EmitAddInplace(ctx, self, other, alpha);
 }
 
@@ -362,7 +361,7 @@ EmitResult DispatchBinaryScalar(const OpKey &key, dvm::BinaryType op, const at::
   if (!Prepare(key, {a}, &k) || b.isComplex()) {
     return std::nullopt;
   }
-  EmitCtx ctx{k, key.name.c_str()};
+  EmitCtx ctx{k};
   return EmitBinaryScalar(ctx, op, a, b, alpha);
 }
 
@@ -372,7 +371,7 @@ EmitResult DispatchExpandedDiv(const OpKey &key, const at::Tensor &input, const 
   if (!Prepare(key, {input}, &k)) {
     return std::nullopt;
   }
-  EmitCtx ctx{k, key.name.c_str()};
+  EmitCtx ctx{k};
   return EmitExpandedDiv(ctx, input, divisor);
 }
 
@@ -382,7 +381,7 @@ EmitResult DispatchTanhBackward(const OpKey &key, const at::Tensor &grad, const 
   if (!Prepare(key, {grad, output}, &k) || !k->HasPendingProducer(grad)) {
     return std::nullopt;
   }
-  EmitCtx ctx{k, key.name.c_str()};
+  EmitCtx ctx{k};
   return EmitTanhBackward(ctx, grad, output);
 }
 
@@ -393,7 +392,7 @@ EmitResult DispatchDropoutBackward(const OpKey &key, const at::Tensor &grad, con
   if (!Prepare(key, {grad, mask}, &k) || !k->HasPendingProducer(grad)) {
     return std::nullopt;
   }
-  EmitCtx ctx{k, key.name.c_str()};
+  EmitCtx ctx{k};
   return EmitDropoutBackward(ctx, grad, mask, scale);
 }
 
@@ -403,7 +402,7 @@ EmitResult DispatchEqScalar(const OpKey &key, const at::Tensor &a, const at::Sca
   if (!Prepare(key, {a}, &k)) {
     return std::nullopt;
   }
-  EmitCtx ctx{k, key.name.c_str()};
+  EmitCtx ctx{k};
   return EmitEqScalar(ctx, a, b);
 }
 
@@ -419,7 +418,7 @@ EmitResult DispatchEq(const OpKey &key, const at::Tensor &a, const at::Tensor &b
   if (!Prepare(key, {a, b}, &k)) {
     return std::nullopt;
   }
-  EmitCtx ctx{k, key.name.c_str()};
+  EmitCtx ctx{k};
   return EmitEq(ctx, a, b);
 }
 
@@ -430,7 +429,7 @@ EmitResult DispatchMaskedFill(const OpKey &key, const at::Tensor &self, const at
   if (!Prepare(key, {self, mask}, &k, inplace ? 1 : 0, inplace)) {
     return std::nullopt;
   }
-  EmitCtx ctx{k, key.name.c_str()};
+  EmitCtx ctx{k};
   return EmitMaskedFill(ctx, self, mask, value, inplace);
 }
 
@@ -443,7 +442,7 @@ EmitResult DispatchUnary(const OpKey &key, dvm::UnaryType op, const at::Tensor &
   if (op == dvm::kTanh && !k->HasPendingProducer(a)) {
     return std::nullopt;
   }
-  EmitCtx ctx{k, key.name.c_str()};
+  EmitCtx ctx{k};
   return EmitUnary(ctx, op, a);
 }
 
@@ -453,7 +452,7 @@ EmitResult DispatchNeg(const OpKey &key, const at::Tensor &a) {
   if (!Prepare(key, {a}, &k)) {
     return std::nullopt;
   }
-  EmitCtx ctx{k, key.name.c_str()};
+  EmitCtx ctx{k};
   return EmitNeg(ctx, a);
 }
 
@@ -463,7 +462,7 @@ EmitResult DispatchRelu(const OpKey &key, const at::Tensor &a) {
   if (!Prepare(key, {a}, &k)) {
     return std::nullopt;
   }
-  EmitCtx ctx{k, key.name.c_str()};
+  EmitCtx ctx{k};
   return EmitRelu(ctx, a);
 }
 
@@ -473,7 +472,7 @@ EmitResult DispatchRsqrt(const OpKey &key, const at::Tensor &a) {
   if (!Prepare(key, {a}, &k)) {
     return std::nullopt;
   }
-  EmitCtx ctx{k, key.name.c_str()};
+  EmitCtx ctx{k};
   return EmitRsqrt(ctx, a);
 }
 
@@ -483,7 +482,7 @@ EmitResult DispatchSigmoid(const OpKey &key, const at::Tensor &a) {
   if (!Prepare(key, {a}, &k)) {
     return std::nullopt;
   }
-  EmitCtx ctx{k, key.name.c_str()};
+  EmitCtx ctx{k};
   return EmitSigmoid(ctx, a);
 }
 
@@ -493,7 +492,7 @@ EmitResult DispatchPowScalar(const OpKey &key, const at::Tensor &a, double expon
   if (!Prepare(key, {a}, &k)) {
     return std::nullopt;
   }
-  EmitCtx ctx{k, key.name.c_str()};
+  EmitCtx ctx{k};
   return EmitPowScalar(ctx, a, exponent);
 }
 
@@ -505,7 +504,7 @@ EmitResult DispatchClamp(const OpKey &key, const at::Tensor &a,
   if (!Prepare(key, {a}, &k)) {
     return std::nullopt;
   }
-  EmitCtx ctx{k, key.name.c_str()};
+  EmitCtx ctx{k};
   return EmitClamp(ctx, a, min, max);
 }
 
@@ -522,7 +521,7 @@ EmitResult DispatchReduction(const OpKey &key, const at::Tensor &a, at::Optional
   if (!k->HasPendingProducer(a)) {
     return std::nullopt;
   }
-  EmitCtx ctx{k, key.name.c_str()};
+  EmitCtx ctx{k};
   return EmitReduction(ctx, a, dims, keepdim, dtype, mean);
 }
 
@@ -611,7 +610,6 @@ at::Tensor WrapToCopy(const at::Tensor &input, std::optional<at::ScalarType> dty
       if (Prepare(kToCopy, {input}, &k) && k->HasPendingProducer(input)) {
         auto output = AllocateCast(input, *dtype, format);
         k->Write(output, k->GetKernel().Cast(k->Read(input), ToDvmDtype(*dtype)));
-        k->AppendSignature(kToCopy.name);
         return output;
       }
     }

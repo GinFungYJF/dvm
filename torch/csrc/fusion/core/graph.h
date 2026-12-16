@@ -121,9 +121,6 @@ class GraphKernel {
 
   void Reset();
 
-  const std::string &Signature() const { return signature_; }
-  void AppendSignature(const std::string &op);
-
   TrimPolicy &Trim() { return trim_; }
   const TrimPolicy &Trim() const { return trim_; }
 
@@ -147,7 +144,6 @@ class GraphKernel {
   bool in_flush_{false};
   size_t emitted_ops_{0};
   size_t reduction_ops_{0};
-  std::string signature_;
   TrimPolicy trim_;
   std::vector<PendingStore> pending_stores_;
 

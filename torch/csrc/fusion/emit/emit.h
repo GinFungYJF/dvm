@@ -21,7 +21,6 @@
 #include <dvm.h>
 
 #include <optional>
-#include <string>
 
 #include "fusion/core/graph.h"
 
@@ -41,7 +40,6 @@ constexpr int64_t kMaxFp32Elements = INT32_MAX / sizeof(float);
 
 struct EmitCtx {
   GraphKernel *k{nullptr};
-  const char *op_name{nullptr};
 };
 
 /** Shape/dtype checks shared by every emitter. */

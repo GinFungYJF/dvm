@@ -290,7 +290,6 @@ EmitResult EmitBinary(EmitCtx &ctx, dvm::BinaryType op, const at::Tensor &a,
 
   at::Tensor out = AllocateLike(*out_shape, dtype, a);
   ctx.k->Write(out, res);
-  ctx.k->AppendSignature(ctx.op_name);
   return out;
 }
 
@@ -332,7 +331,6 @@ EmitResult EmitBinaryScalar(EmitCtx &ctx, dvm::BinaryType op, const at::Tensor &
   }
   at::Tensor out = AllocateLike(a.sizes(), a.scalar_type(), a);
   ctx.k->Write(out, res);
-  ctx.k->AppendSignature(ctx.op_name);
   return out;
 }
 
@@ -375,7 +373,6 @@ EmitResult EmitExpandedDiv(EmitCtx &ctx, const at::Tensor &input, const at::Scal
   result = ctx.k->Broadcast(result, input.sizes());
   at::Tensor out = AllocateLike(input.sizes(), at::kFloat, input);
   ctx.k->Write(out, result);
-  ctx.k->AppendSignature(ctx.op_name);
   return out;
 }
 
@@ -394,7 +391,6 @@ EmitResult EmitDropoutBackward(EmitCtx &ctx, const at::Tensor &grad, const at::T
   auto *result = kernel.Binary<dvm::kMul>(masked, constant);
   at::Tensor out = AllocateLike(grad.sizes(), at::kFloat, grad);
   ctx.k->Write(out, result);
-  ctx.k->AppendSignature(ctx.op_name);
   return out;
 }
 
@@ -412,7 +408,6 @@ EmitResult EmitTanhBackward(EmitCtx &ctx, const at::Tensor &grad, const at::Tens
 
   at::Tensor out = AllocateLike(grad.sizes(), at::kFloat, grad);
   ctx.k->Write(out, result);
-  ctx.k->AppendSignature(ctx.op_name);
   return out;
 }
 
@@ -452,7 +447,6 @@ EmitResult EmitBinaryScalarLhs(EmitCtx &ctx, dvm::BinaryType op, const at::Scala
   }
   at::Tensor out = AllocateLike(out_shape, b.scalar_type(), b);
   ctx.k->Write(out, res);
-  ctx.k->AppendSignature(ctx.op_name);
   return out;
 }
 
@@ -469,7 +463,6 @@ EmitResult EmitEq(EmitCtx &ctx, const at::Tensor &a, const at::Tensor &b) {
   auto *result = ctx.k->GetKernel().Binary<dvm::kEqual>(left, right);
   at::Tensor out = AllocateLike(*shape, at::kBool, a);
   ctx.k->Write(out, result);
-  ctx.k->AppendSignature(ctx.op_name);
   return out;
 }
 
@@ -492,7 +485,6 @@ EmitResult EmitEqScalar(EmitCtx &ctx, const at::Tensor &a, const at::Scalar &b) 
   }
   at::Tensor out = AllocateLike(a.sizes(), at::kBool, a);
   ctx.k->Write(out, result);
-  ctx.k->AppendSignature(ctx.op_name);
   return out;
 }
 
@@ -519,12 +511,10 @@ EmitResult EmitMaskedFill(EmitCtx &ctx, const at::Tensor &self, const at::Tensor
                                      kernel.Select(condition.value, constant, input);
   if (inplace) {
     ctx.k->WriteInplace(self, result);
-    ctx.k->AppendSignature(std::string(ctx.op_name) + "!");
     return self;
   }
   at::Tensor out = AllocateLike(*shape, self.scalar_type(), self);
   ctx.k->Write(out, result);
-  ctx.k->AppendSignature(ctx.op_name);
   return out;
 }
 
@@ -582,7 +572,6 @@ EmitResult EmitUnary(EmitCtx &ctx, dvm::UnaryType op, const at::Tensor &a) {
   }
   at::Tensor out = AllocateLike(a.sizes(), a.scalar_type(), a);
   ctx.k->Write(out, res);
-  ctx.k->AppendSignature(ctx.op_name);
   return out;
 }
 
@@ -596,7 +585,6 @@ EmitResult EmitNeg(EmitCtx &ctx, const at::Tensor &a) {
   dvm::NDObject *res = ctx.k->GetKernel().Binary<dvm::kMul>(la, -1.0f);
   at::Tensor out = AllocateLike(a.sizes(), a.scalar_type(), a);
   ctx.k->Write(out, res);
-  ctx.k->AppendSignature(ctx.op_name);
   return out;
 }
 
@@ -608,7 +596,6 @@ EmitResult EmitRelu(EmitCtx &ctx, const at::Tensor &a) {
   dvm::NDObject *res = ctx.k->GetKernel().Binary<dvm::kMaximum>(la, 0.0f);
   at::Tensor out = AllocateLike(a.sizes(), a.scalar_type(), a);
   ctx.k->Write(out, res);
-  ctx.k->AppendSignature(ctx.op_name);
   return out;
 }
 
@@ -621,7 +608,6 @@ EmitResult EmitRsqrt(EmitCtx &ctx, const at::Tensor &a) {
   dvm::NDObject *res = ctx.k->GetKernel().Unary<dvm::kReciprocal>(sq);
   at::Tensor out = AllocateLike(a.sizes(), a.scalar_type(), a);
   ctx.k->Write(out, res);
-  ctx.k->AppendSignature(ctx.op_name);
   return out;
 }
 
@@ -636,7 +622,6 @@ EmitResult EmitSigmoid(EmitCtx &ctx, const at::Tensor &a) {
   dvm::NDObject *res = ctx.k->GetKernel().Unary<dvm::kReciprocal>(den);
   at::Tensor out = AllocateLike(a.sizes(), a.scalar_type(), a);
   ctx.k->Write(out, res);
-  ctx.k->AppendSignature(ctx.op_name);
   return out;
 }
 
@@ -652,7 +637,6 @@ EmitResult EmitPowScalar(EmitCtx &ctx, const at::Tensor &a, double exponent) {
   dvm::NDObject *res = ctx.k->GetKernel().Binary<dvm::kPow>(la, static_cast<float>(exponent));
   at::Tensor out = AllocateLike(a.sizes(), a.scalar_type(), a);
   ctx.k->Write(out, res);
-  ctx.k->AppendSignature(ctx.op_name);
   return out;
 }
 
@@ -677,7 +661,6 @@ EmitResult EmitClamp(EmitCtx &ctx, const at::Tensor &a, const std::optional<c10:
   }
   at::Tensor out = AllocateLike(a.sizes(), a.scalar_type(), a);
   ctx.k->Write(out, node);
-  ctx.k->AppendSignature(ctx.op_name);
   return out;
 }
 
@@ -731,7 +714,6 @@ EmitResult EmitReduction(EmitCtx &ctx, const at::Tensor &a, at::OptionalIntArray
   node = kernel.Cast(node, ToDvmDtype(out_dtype));
   at::Tensor out = AllocateLike(out_shape, out_dtype, a);
   ctx.k->Write(out, node);
-  ctx.k->AppendSignature(ctx.op_name);
   return out;
 }
 
@@ -760,7 +742,6 @@ EmitResult EmitAddInplace(EmitCtx &ctx, at::Tensor &self, const at::Tensor &othe
   if (self.scalar_type() != other.scalar_type()) lhs = ctx.k->GetKernel().Cast(lhs, dvm::kFloat32);
   auto result = ScaledAddSub(*ctx.k, dvm::kAdd, lhs, rhs, *scale, ToDvmDtype(self.scalar_type()), self.sizes());
   ctx.k->WriteInplace(self, result);
-  ctx.k->AppendSignature(std::string(ctx.op_name) + "!");
   return self;
 }
 
