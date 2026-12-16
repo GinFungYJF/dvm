@@ -36,6 +36,19 @@ def test_unary(type, op, func):
 
 @arg_mark(plat_marks=['platform_ascend910b', 'platform_gpu'],
           level_mark='level0', card_mark='onecard', essential_mark='essential')
+@pytest.mark.parametrize('dtype', [np.float32, np.int32, np.bool_])
+def test_sigmoid(dtype):
+    t = Tester()
+    x = np.array([-16, -4, -2, -1, 0, 1, 4, 16], dtype)
+    y = t.sigmoid(t.load(x))
+    assert y.dtype() == dvm.DataType.float32
+    t.store_expect(y, 1 / (1 + np.exp(-x.astype(np.float32))))
+    assert t.run_check()
+    assert ('Sigmoid.fp32' in t.das()) == (dvm.Device.arch() == 'Gpu' and dtype == np.float32)
+
+
+@arg_mark(plat_marks=['platform_ascend910b', 'platform_gpu'],
+          level_mark='level0', card_mark='onecard', essential_mark='essential')
 def test_tanh_fp32():
     t = Tester('vector:dyn')
     x = t.load([], 'float32')

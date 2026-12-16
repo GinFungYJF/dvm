@@ -62,7 +62,6 @@ EmitResult DispatchUnary(const OpKey &key, dvm::UnaryType op, const at::Tensor &
 EmitResult DispatchNeg(const OpKey &key, const at::Tensor &a);
 EmitResult DispatchRelu(const OpKey &key, const at::Tensor &a);
 EmitResult DispatchRsqrt(const OpKey &key, const at::Tensor &a);
-EmitResult DispatchSigmoid(const OpKey &key, const at::Tensor &a);
 EmitResult DispatchPowScalar(const OpKey &key, const at::Tensor &a, double exponent);
 EmitResult DispatchClamp(const OpKey &key, const at::Tensor &a,
                          const std::optional<c10::Scalar> &min,

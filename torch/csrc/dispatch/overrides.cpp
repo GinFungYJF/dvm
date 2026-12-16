@@ -476,16 +476,6 @@ EmitResult DispatchRsqrt(const OpKey &key, const at::Tensor &a) {
   return EmitRsqrt(ctx, a);
 }
 
-EmitResult DispatchSigmoid(const OpKey &key, const at::Tensor &a) {
-  GraphManager::ScopedLock guard = GraphManager::Instance().Lock();
-  GraphKernel *k = nullptr;
-  if (!Prepare(key, {a}, &k)) {
-    return std::nullopt;
-  }
-  EmitCtx ctx{k};
-  return EmitSigmoid(ctx, a);
-}
-
 EmitResult DispatchPowScalar(const OpKey &key, const at::Tensor &a, double exponent) {
   GraphManager::ScopedLock guard = GraphManager::Instance().Lock();
   GraphKernel *k = nullptr;
@@ -935,7 +925,7 @@ void InstallFusibleWrappers() {
   DVM_TORCH_REGISTER_UNARY("aten::neg", DispatchNeg);
   DVM_TORCH_REGISTER_UNARY("aten::relu", DispatchRelu);
   DVM_TORCH_REGISTER_UNARY("aten::rsqrt", DispatchRsqrt);
-  DVM_TORCH_REGISTER_UNARY("aten::sigmoid", DispatchSigmoid);
+  DVM_TORCH_REGISTER_UNARY("aten::sigmoid", DispatchUnaryOp<dvm::kSigmoid>);
   DVM_TORCH_REGISTER_UNARY("aten::tanh", DispatchUnaryOp<dvm::kTanh>);
   RegisterWrapper(OpKey{"aten::tanh_backward", ""}, &WrapTanhBackward);
   RegisterWrapper(OpKey{"aten::clamp", ""}, &WrapClamp);

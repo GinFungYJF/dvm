@@ -52,6 +52,7 @@ enum DVM_API UnaryType {
   kCeil,
   kTrunc,
   kTanh,
+  kSigmoid,
   kUnaryTypeEnd,
 };
 
@@ -740,6 +741,8 @@ class DVM_API Kernel {
         return Unary<UnaryType::kTrunc>(input);
       case UnaryType::kTanh:
         return Unary<UnaryType::kTanh>(input);
+      case UnaryType::kSigmoid:
+        return Unary<UnaryType::kSigmoid>(input);
       default:
         return nullptr;
     }

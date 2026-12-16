@@ -1081,6 +1081,9 @@ std::unordered_map<uint64_t, std::tuple<DumpFunc *, std::string, std::string>> o
   {V_CUSTOM, {&DumpCustom, "Custom", "x"}},
   {V_FMA, {&DumpFma, "Fma", "fp32"}},
   {V_TANH, {&DumpUnary, "Tanh", "fp32"}},
+  {V_SIGMOID, {&DumpUnary, "Sigmoid", "fp32"}},
+  {V_SIGMOID_FP16, {&DumpUnary, "Sigmoid", "fp16"}},
+  {V_SIGMOID_BF16, {&DumpUnary, "Sigmoid", "bf16"}},
 };
 
 enum vPipe {
@@ -1222,6 +1225,7 @@ void DumpPointwiseProgram(std::ostringstream &oss, Code *c) {
     {gpu::V_PW_MINS, "Mins"},         {gpu::V_PW_POW, "Pow"},
     {gpu::V_PW_ADDS, "Adds"},         {gpu::V_PW_MULS, "Muls"},
     {gpu::V_PW_DIVS, "Divs"},         {gpu::V_PW_SDIV, "SDiv"},
+    {gpu::V_PW_SIGMOID, "Sigmoid"},
   };
   const auto &program = c->GetPointwise();
   oss << ".Pointwise.fp32(ops=" << program.insn_num << ", lanes=" << c->lanes_ << ", threads=" << c->threads_
@@ -1261,6 +1265,7 @@ void DumpPointwiseProgram(std::ostringstream &oss, Code *c) {
         break;
       }
       case gpu::V_PW_TANH:
+      case gpu::V_PW_SIGMOID:
       case gpu::V_PW_SQRT:
       case gpu::V_PW_ABS:
       case gpu::V_PW_LOG:

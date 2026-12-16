@@ -104,6 +104,16 @@ def check_case(case, packed):
         torch.testing.assert_close(alias, expected[0], rtol=0, atol=0)
 
 
+@arg_mark(plat_marks=['platform_gpu'], level_mark='level0', card_mark='onecard', essential_mark='essential')
+@CUDA
+def test_sigmoid_pointwise():
+    x = torch.linspace(-8, 8, 256, device="cuda")
+    actual, kernels = profile(lambda: x.sigmoid() * x, x)
+    assert_signed_close(actual, x.sigmoid() * x)
+    assert len(kernels) == 1
+    assert ("dvm_vm_gpu_packed_code" in kernels[0]) == (os.getenv("DVM_GPU_POINTWISE") != "0")
+
+
 def check_partial_overlap():
     base = torch.randn(32 * 7 * 256 + 1, device="cuda")
     row, scale = [torch.randn(32, 7, 1, device="cuda") for _ in range(2)]

@@ -236,6 +236,9 @@ enum vSimdInsnID {
   V_SHPDIV,  // [c310]
   V_FMA,  // [c310, gpu] FP32 fused multiply-add
   V_TANH,            // [gpu]
+  V_SIGMOID,         // [gpu]
+  V_SIGMOID_FP16,    // [gpu]
+  V_SIGMOID_BF16,    // [gpu]
   V_NONE,
 };
 
@@ -2572,6 +2575,7 @@ enum vPwOpId : uint32_t {
   V_PW_MAXS,
   V_PW_AXPY,
   V_PW_BROADCASTS,
+  V_PW_SIGMOID,
 };
 
 __aicore_inline__ uint32_t vPwWords(uint32_t id) {

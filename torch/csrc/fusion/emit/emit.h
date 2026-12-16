@@ -69,7 +69,6 @@ EmitResult EmitUnary(EmitCtx &ctx, dvm::UnaryType op, const at::Tensor &a);
 EmitResult EmitNeg(EmitCtx &ctx, const at::Tensor &a);
 EmitResult EmitRelu(EmitCtx &ctx, const at::Tensor &a);
 EmitResult EmitRsqrt(EmitCtx &ctx, const at::Tensor &a);
-EmitResult EmitSigmoid(EmitCtx &ctx, const at::Tensor &a);
 EmitResult EmitPowScalar(EmitCtx &ctx, const at::Tensor &a, double exponent);
 EmitResult EmitClamp(EmitCtx &ctx, const at::Tensor &a, const std::optional<c10::Scalar> &min,
                      const std::optional<c10::Scalar> &max);

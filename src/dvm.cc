@@ -487,6 +487,16 @@ NDObject *UnaryPromotion(Kernel *kernel, NDObject *lhs) {
   return kernel->Cast(result, orig_dtype);
 }
 
+inline bool IsFloatType(DataType type) {
+  return type == kFloat16 || type == kBFloat16 || type == kFloat32;
+}
+
+inline NDObject *AppendUnary(VKernel *kernel, UnaryType op_type, NDObject *input) {
+  auto *obj = new UnaryOp(op_type, input);
+  kernel->Append(obj);
+  return obj;
+}
+
 NDObject *TanhFallback(Kernel *kernel, NDObject *input) {
   auto x = kernel->Cast(input, kFloat32);
   auto abs_x = kernel->Unary<kAbs>(x);
@@ -508,6 +518,14 @@ NDObject *TanhFallback(Kernel *kernel, NDObject *input) {
     }
   }
   return result;
+}
+
+NDObject *SigmoidFallback(Kernel *kernel, NDObject *input) {
+  auto x = kernel->Cast(input, kFloat32);
+  auto exp = kernel->Unary<kExp>(kernel->Binary<kMul>(x, -1.0f));
+  auto result = kernel->Unary<kReciprocal>(kernel->Binary<kAdd>(exp, 1.0f));
+  const auto dtype = input->type_id_;
+  return (dtype == kFloat16 || dtype == kBFloat16) ? kernel->Cast(result, dtype) : result;
 }
 
 template <ExtractPart part>
@@ -1316,6 +1334,12 @@ NDObject *Kernel::Unary(NDObject *input) {
       return TanhFallback(this, input);
     }
   }
+  if constexpr (op_type == UnaryType::kSigmoid) {
+    if (g_system.Arch() == kAiCore_Gpu && IsFloatType(input->type_id_)) {
+      return AppendUnary(kernel_, op_type, input);
+    }
+    return SigmoidFallback(this, input);
+  }
   switch (input->type_id_) {
     case kBool:
       if (g_system.Arch() != kAiCore_C310) {
@@ -1349,9 +1373,7 @@ NDObject *Kernel::Unary(NDObject *input) {
   if constexpr (op_type == UnaryType::kReciprocal) {
     return Binary<BinaryType::kDiv>(1, input);
   }
-  NDObject *obj = new UnaryOp(op_type, input);
-  kernel_->Append(obj);
-  return obj;
+  return AppendUnary(kernel_, op_type, input);
 }
 
 #define DEF_UNARY(op) template NDObject *Kernel::Unary<op>(NDObject *)
@@ -1367,6 +1389,7 @@ DEF_UNARY(UnaryType::kFloor);
 DEF_UNARY(UnaryType::kCeil);
 DEF_UNARY(UnaryType::kTrunc);
 DEF_UNARY(UnaryType::kTanh);
+DEF_UNARY(UnaryType::kSigmoid);
 
 template <BinaryType op_type, typename L, typename R>
 NDObject *Kernel::Binary(L lhs, R rhs) {

@@ -278,6 +278,9 @@ struct ExpOp {
 struct TanhOp {
   __device__ __forceinline__ float operator()(float a) const { return tanhf(a); }
 };
+struct SigmoidOp {
+  __device__ __forceinline__ float operator()(float a) const { return 1.0f / (1.0f + expf(-a)); }
+};
 struct RoundOp {
   __device__ __forceinline__ float operator()(float a) const { return nearbyintf(a); }
 };
@@ -1620,6 +1623,24 @@ __device__ __forceinline__ void RunOp(VmCtx &ctx, uint64_t *pc, uint64_t head, u
       UnaryOp<F32Tag>(ctx, NarrowU32(op.xd), NarrowU32(op.xn), NarrowU32(op.count), TanhOp{});
       break;
     }
+    case F_SIGMOID: {
+      vUnary op;
+      vUnary::Decode(pc, head, op);
+      UnaryOp<F32Tag>(ctx, NarrowU32(op.xd), NarrowU32(op.xn), NarrowU32(op.count), SigmoidOp{});
+      break;
+    }
+    case F_SIGMOID_FP16: {
+      vUnary op;
+      vUnary::Decode(pc, head, op);
+      UnaryOp<F16Tag>(ctx, NarrowU32(op.xd), NarrowU32(op.xn), NarrowU32(op.count), SigmoidOp{});
+      break;
+    }
+    case F_SIGMOID_BF16: {
+      vUnary op;
+      vUnary::Decode(pc, head, op);
+      UnaryOp<BF16Tag>(ctx, NarrowU32(op.xd), NarrowU32(op.xn), NarrowU32(op.count), SigmoidOp{});
+      break;
+    }
     default:
       TrapUnsupported(id, head, pc);
       break;
@@ -1992,6 +2013,9 @@ __global__ void dvm_vm_gpu_packed_code(__grid_constant__ const vPwProgram progra
         break;
       case V_PW_TANH:
         ExecuteUnary<Lanes>(pc, head, regs, TanhOp{});
+        break;
+      case V_PW_SIGMOID:
+        ExecuteUnary<Lanes>(pc, head, regs, SigmoidOp{});
         break;
       case V_PW_SQRT:
         ExecuteUnary<Lanes>(pc, head, regs, SqrtOp{});

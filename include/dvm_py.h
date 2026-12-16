@@ -354,6 +354,7 @@ static inline void RegDvmPy(const py::module &m) {
     .def("log", &KernelPy::Unary<UnaryOpType::kLog>, "emit log")
     .def("exp", &KernelPy::Unary<UnaryOpType::kExp>, "emit exp")
     .def("tanh", &KernelPy::Unary<UnaryOpType::kTanh>, "emit tanh")
+    .def("sigmoid", &KernelPy::Unary<UnaryOpType::kSigmoid>, "emit sigmoid")
     .def("reciprocal", &KernelPy::Unary<UnaryOpType::kReciprocal>, "emit reciprocal")
     .def("isfinite", &KernelPy::Unary<UnaryOpType::kIsFinite>, "emit isfinite")
     .def("logical_not", &KernelPy::Unary<UnaryOpType::kLogicalNot>, "emit logical_not")

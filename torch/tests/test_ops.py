@@ -37,6 +37,13 @@ def test_unary_dtype_dispatch(op):
 
 
 @arg_mark(plat_marks=['platform_gpu'], level_mark='level0', card_mark='onecard', essential_mark='essential')
+@pytest.mark.parametrize("dtype", [torch.float16, torch.bfloat16])
+def test_sigmoid_rounds_before_consumer(dtype):
+    x = torch.tensor([-12., -1., 0., 1., 2.], device="cuda", dtype=dtype)
+    check_fusion(lambda a: a.sigmoid() * a, x, graphs={2: 1})
+
+
+@arg_mark(plat_marks=['platform_gpu'], level_mark='level0', card_mark='onecard', essential_mark='essential')
 @pytest.mark.parametrize("op,shapes,dtype", [
     ("add", ((4, 1), (1, 5)), torch.float32), ("sub", ((1,), (1,)), torch.float16),
     ("mul", ((3,), (2, 4, 3)), torch.bfloat16), ("div", ((4097,), (1,)), torch.float32),

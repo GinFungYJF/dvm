@@ -251,7 +251,7 @@ bool GetIndex(const DimArray &shape, const DimArray &domain, AccessPlan &plan) {
 
 static const uint32_t kPwUnaryIds[kUnaryTypeEnd] = {
   V_PW_SQRT, V_PW_ABS,   V_PW_LOG,   V_PW_EXP,  0,          V_PW_ISFINITE,
-  0,         V_PW_ROUND, V_PW_FLOOR, V_PW_CEIL, V_PW_TRUNC, V_PW_TANH,
+  0,         V_PW_ROUND, V_PW_FLOOR, V_PW_CEIL, V_PW_TRUNC, V_PW_TANH, V_PW_SIGMOID,
 };
 
 static const uint32_t kPwBinaryIds[kBinaryTypeEnd] = {

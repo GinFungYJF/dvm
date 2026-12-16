@@ -130,7 +130,10 @@ namespace dvm::gpu {
   X(F_RSUM_Y, V_RSUM_Y) \
   X(F_ATOMICCUM, V_ATOMICCUM) \
   X(F_FMA, V_FMA) \
-  X(F_TANH, V_TANH)
+  X(F_TANH, V_TANH) \
+  X(F_SIGMOID, V_SIGMOID) \
+  X(F_SIGMOID_FP16, V_SIGMOID_FP16) \
+  X(F_SIGMOID_BF16, V_SIGMOID_BF16)
 
 enum GpuVmOpId : uint8_t {
 #define GPU_VM_ENUM_ENTRY(gpu, host) gpu,

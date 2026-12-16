@@ -552,6 +552,9 @@ EmitResult EmitUnary(EmitCtx &ctx, dvm::UnaryType op, const at::Tensor &a) {
     case dvm::kTanh:
       res = kernel.Unary<dvm::kTanh>(la);
       break;
+    case dvm::kSigmoid:
+      res = kernel.Unary<dvm::kSigmoid>(la);
+      break;
     case dvm::kReciprocal:
       res = kernel.Unary<dvm::kReciprocal>(la);
       break;
@@ -606,20 +609,6 @@ EmitResult EmitRsqrt(EmitCtx &ctx, const at::Tensor &a) {
   dvm::NDObject *la = ctx.k->Read(a);
   dvm::NDObject *sq = ctx.k->GetKernel().Unary<dvm::kSqrt>(la);
   dvm::NDObject *res = ctx.k->GetKernel().Unary<dvm::kReciprocal>(sq);
-  at::Tensor out = AllocateLike(a.sizes(), a.scalar_type(), a);
-  ctx.k->Write(out, res);
-  return out;
-}
-
-EmitResult EmitSigmoid(EmitCtx &ctx, const at::Tensor &a) {
-  if (!Eligible(a) || !IsFloatDtype(a)) {
-    return std::nullopt;
-  }
-  dvm::NDObject *la = ctx.k->Read(a);
-  dvm::NDObject *neg = ctx.k->GetKernel().Binary<dvm::kSub>(0.0f, la);
-  dvm::NDObject *e = ctx.k->GetKernel().Unary<dvm::kExp>(neg);
-  dvm::NDObject *den = ctx.k->GetKernel().Binary<dvm::kAdd>(e, 1.0f);
-  dvm::NDObject *res = ctx.k->GetKernel().Unary<dvm::kReciprocal>(den);
   at::Tensor out = AllocateLike(a.sizes(), a.scalar_type(), a);
   ctx.k->Write(out, res);
   return out;
