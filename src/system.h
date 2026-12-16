@@ -273,7 +273,11 @@ extern System g_system;
 
 inline constexpr uint64_t SIMD_BLOCK_SIZE = 32;
 inline constexpr uint64_t SIMD_REPEAT_SIZE = 256;
+#ifdef DVM_ARCH_GPU
 inline constexpr uint64_t PARAM_TABLE_LIMIT = 4096;
+#else
+inline constexpr uint64_t PARAM_TABLE_LIMIT = 16 * 1024;
+#endif
 inline constexpr uint32_t MATMUL_ALIGN_MAX = 1024;
 
 inline constexpr uint32_t SIMD_DTYPE_END = DataType::kInt64;

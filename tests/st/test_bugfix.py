@@ -13,9 +13,31 @@
 # limitations under the License.
 # ============================================================================
 
+import os
+import shlex
+import subprocess
+from pathlib import Path
+
 import pytest
 import numpy as np
 from dvm.tester import Tester
+
+
+@pytest.mark.skipif(not os.getenv("ASCEND_HOME_PATH") or bool(os.getenv("DVM_SOC_SIMU")),
+                    reason="ACL graph capture requires an Ascend device")
+def test_acl_graph_relocate_external_code(tmp_path):
+    """Run the native Launch API with multiple destinations on one captured stream."""
+    source = Path(__file__).with_name("acl_graph.cc")
+    root = source.resolve().parents[2]
+    cann = Path(os.environ["ASCEND_HOME_PATH"])
+    binary = tmp_path / "acl_graph"
+    subprocess.run([
+        *shlex.split(os.getenv("CXX", "g++")), "-std=c++17", f"-I{root / 'include'}", f"-I{cann / 'include'}",
+        source, root / "libdvm.a", *shlex.split(os.getenv("LDFLAGS", "")), f"-L{cann / 'lib64'}",
+        "-lascendcl", "-lprofapi", "-ldl", "-o", binary,
+    ], check=True)
+    subprocess.run([binary, os.getenv("DEVICE_ID", "0")], check=True)
+
 
 def test_reduce_clear_pad_fault():
     ''' r2.7 '''

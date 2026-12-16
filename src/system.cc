@@ -513,6 +513,19 @@ static void RegKernelWithRT(RtDevBinaryRegisterFunc reg_binary, RtFunctionRegist
 
 static int CodeLaunchNone(const System &self, const Code *code, void *extern_ws, void *stream) { return 0; }
 
+static void CopyExternalCode(const Code *code, void *dst, aclrtStream stream) {
+#ifdef VK_SIM_MODEL
+  // The simulator rejects HOST_TO_BUF_TO_DEVICE. Finish any previous use of the workspace before refilling it.
+  ERROR_CHECK(rt::SynchronizeStream(stream));
+  ERROR_CHECK(rt::MemToDev(dst, code->data_, code->data_size_));
+#else
+  // The next launch can relocate code->data_ before the copy runs or a captured graph replays.
+  // Let the runtime retain a snapshot of this launch's bytecode.
+  ERROR_CHECK(
+    aclrtMemcpyAsync(dst, code->data_size_, code->data_, code->data_size_, ACL_MEMCPY_HOST_TO_BUF_TO_DEVICE, stream));
+#endif
+}
+
 int System::CodeLaunchRT(const System &self, const Code *code, void *extern_ws, void *stream) {
   typedef rtError_t (*GetFftsFunc)(uint64_t *addr, uint32_t *len);
   typedef rtError_t (*LaunchKernelFunc)(const void *func, uint32_t blockdim, void *args, uint32_t argssize,
@@ -529,9 +542,7 @@ int System::CodeLaunchRT(const System &self, const Code *code, void *extern_ws, 
     return launch(func_handle, code->block_dim_, code->data_, code->data_size_, nullptr, stream);
   }
   auto data_dev = reinterpret_cast<uint8_t *>(extern_ws);
-  auto ret =
-    aclrtMemcpyAsync(data_dev, code->data_size_, code->data_, code->data_size_, ACL_MEMCPY_HOST_TO_DEVICE, stream);
-  EXCEPTION_IF(ret != 0, "aclrtMemcpyAsync error");
+  CopyExternalCode(code, data_dev, stream);
   uint64_t args[] = {reinterpret_cast<uint64_t>(data_dev), *(reinterpret_cast<uint64_t *>(code->data_) + 1)};
   return launch(func_handle, code->block_dim_, args, sizeof(args), nullptr, stream);
 }
@@ -551,9 +562,7 @@ int System::CodeLaunchACL_C220(const System &self, const Code *code, void *exter
     return launch(func_handle, code->block_dim_, stream, nullptr, code->data_, code->data_size_, nullptr, 0);
   }
   auto data_dev = reinterpret_cast<uint8_t *>(extern_ws);
-  auto ret =
-    aclrtMemcpyAsync(data_dev, code->data_size_, code->data_, code->data_size_, ACL_MEMCPY_HOST_TO_DEVICE, stream);
-  EXCEPTION_IF(ret != 0, "aclrtMemcpyAsync error");
+  CopyExternalCode(code, data_dev, stream);
   uint64_t args[] = {reinterpret_cast<uint64_t>(data_dev), *(reinterpret_cast<uint64_t *>(code->data_) + 1)};
   return launch(func_handle, code->block_dim_, stream, nullptr, args, sizeof(args), nullptr, 0);
 }
@@ -577,9 +586,7 @@ int System::CodeLaunchACL_C310(const System &self, const Code *code, void *exter
     return launch(func_handle, code->block_dim_, stream, cfg_ptr, code->data_, code->data_size_, nullptr, 0);
   }
   auto data_dev = reinterpret_cast<uint8_t *>(extern_ws);
-  auto ret =
-    aclrtMemcpyAsync(data_dev, code->data_size_, code->data_, code->data_size_, ACL_MEMCPY_HOST_TO_DEVICE, stream);
-  EXCEPTION_IF(ret != 0, "aclrtMemcpyAsync error");
+  CopyExternalCode(code, data_dev, stream);
   uint64_t args[] = {reinterpret_cast<uint64_t>(data_dev), *(reinterpret_cast<uint64_t *>(code->data_) + 1)};
   return launch(func_handle, code->block_dim_, stream, cfg_ptr, args, sizeof(args), nullptr, 0);
 }
