@@ -18,10 +18,12 @@ import torch
 
 import torch_dvm
 from conftest import CUDA, assert_signed_close, check_fusion, fused, run_eager_and_fused
+from tests.mark_utils import arg_mark
 
 pytestmark = CUDA
 
 
+@arg_mark(plat_marks=['platform_gpu'], level_mark='level0', card_mark='onecard', essential_mark='essential')
 @pytest.mark.parametrize("op", [
     "abs", "relu", "neg", "sqrt", "exp", "log", "reciprocal", "rsqrt", "sigmoid", "round", "floor", "ceil", "trunc",
 ])
@@ -34,6 +36,7 @@ def test_unary_dtype_dispatch(op):
     check_fusion(fn, integers, graphs={1: 1} if op in ("relu", "abs", "neg") else {})
 
 
+@arg_mark(plat_marks=['platform_gpu'], level_mark='level0', card_mark='onecard', essential_mark='essential')
 @pytest.mark.parametrize("op,shapes,dtype", [
     ("add", ((4, 1), (1, 5)), torch.float32), ("sub", ((1,), (1,)), torch.float16),
     ("mul", ((3,), (2, 4, 3)), torch.bfloat16), ("div", ((4097,), (1,)), torch.float32),
@@ -44,6 +47,7 @@ def test_binary_broadcast(op, shapes, dtype):
     check_fusion(lambda: getattr(torch, op)(a * 1 if op == "add" else a, b), graphs={2 if op == "add" else 1: 1})
 
 
+@arg_mark(plat_marks=['platform_gpu'], level_mark='level0', card_mark='onecard', essential_mark='essential')
 @pytest.mark.parametrize("op,dtype", [("maximum", torch.float16), ("minimum", torch.bfloat16),
                                       ("minimum", torch.float32), ("maximum", torch.int32)])
 def test_minmax(op, dtype):
@@ -55,6 +59,7 @@ def test_minmax(op, dtype):
                  torch.tensor(b, device="cuda", dtype=dtype), graphs={1: 1})
 
 
+@arg_mark(plat_marks=['platform_gpu'], level_mark='level0', card_mark='onecard', essential_mark='essential')
 @pytest.mark.parametrize("tensor_rhs", [True, False], ids=["tensor", "scalar"])
 def test_integer_true_division_promotes(tensor_rhs):
     x = torch.tensor([5, 7, 9], device="cuda", dtype=torch.int32)
@@ -62,6 +67,7 @@ def test_integer_true_division_promotes(tensor_rhs):
     check_fusion(lambda: x / rhs, graphs={})
 
 
+@arg_mark(plat_marks=['platform_gpu'], level_mark='level0', card_mark='onecard', essential_mark='essential')
 @pytest.mark.parametrize("dtype,scalar,graphs", [
     (torch.bfloat16, 2., {3: 1}), (torch.int32, .5, {}), (torch.float32, 2 + 3j, {}),
 ])
@@ -74,11 +80,13 @@ def test_aten_mul_scalar(dtype, scalar, graphs):
         check_fusion(op, x, scalar, graphs={})
 
 
+@arg_mark(plat_marks=['platform_gpu'], level_mark='level0', card_mark='onecard', essential_mark='essential')
 def test_scalar_mul_overflow():
     x = torch.tensor([0., 1., -1., float("inf")], device="cuda")
     check_fusion(torch.ops.aten.mul.Scalar, x, 1e300)
 
 
+@arg_mark(plat_marks=['platform_gpu'], level_mark='level0', card_mark='onecard', essential_mark='essential')
 @pytest.mark.parametrize("dtype", [torch.float32, torch.float16, torch.bfloat16])
 def test_neg_preserves_special_values(dtype):
     info = torch.finfo(dtype)
@@ -90,6 +98,7 @@ def test_neg_preserves_special_values(dtype):
     assert_signed_close(actual, expected)
 
 
+@arg_mark(plat_marks=['platform_gpu'], level_mark='level0', card_mark='onecard', essential_mark='essential')
 @pytest.mark.parametrize("dtype,divisor,inplace", [
     (torch.float32, 2.**126, False), (torch.float32, 2.**-126, True), (torch.float32, -1., True),
     (torch.float16, -8., False), (torch.bfloat16, .5, True),
@@ -110,6 +119,7 @@ def test_power_of_two_division(dtype, divisor, inplace):
         assert_signed_close(alias, expected)
 
 
+@arg_mark(plat_marks=['platform_gpu'], level_mark='level0', card_mark='onecard', essential_mark='essential')
 @pytest.mark.parametrize("operation", ["add", "eq", "masked_fill", "add_"])
 def test_invalid_broadcast_preserves_pending_graph(operation):
     x = torch.arange(6, device="cuda", dtype=torch.float32).reshape(2, 3)

@@ -21,9 +21,9 @@ from dvm.tester import Tester
 from tests.mark_utils import arg_mark
 
 
-@arg_mark(plat_marks=['platform_ascend910b'], level_mark='level0', card_mark='onecard', essential_mark='essential')
+@arg_mark(plat_marks=['platform_ascend910b', 'platform_gpu'],
+          level_mark='level0', card_mark='onecard', essential_mark='essential')
 @pytest.mark.parametrize('dim', [64, 256, 251])
-@pytest.mark.gpu
 def test_reduce_x(dim):
     t = Tester()
     a = np.random.normal(-0.5, 0.5, [10, dim]).astype(np.float32)
@@ -33,9 +33,9 @@ def test_reduce_x(dim):
     assert (t.run_check())
 
 
-@arg_mark(plat_marks=['platform_ascend910b'], level_mark='level0', card_mark='onecard', essential_mark='essential')
+@arg_mark(plat_marks=['platform_ascend910b', 'platform_gpu'],
+          level_mark='level0', card_mark='onecard', essential_mark='essential')
 @pytest.mark.parametrize('r_dim, s_dim', [(6, 64), (6, 60), (2, 383 * 16)])
-@pytest.mark.gpu
 def test_reduce_y(r_dim, s_dim):
     t = Tester()
     a = np.random.normal(-0.5, 0.5, [10, r_dim, s_dim]).astype(np.float32)
@@ -45,9 +45,9 @@ def test_reduce_y(r_dim, s_dim):
     assert (t.run_check())
 
 
-@arg_mark(plat_marks=['platform_ascend910b'], level_mark='level0', card_mark='onecard', essential_mark='essential')
+@arg_mark(plat_marks=['platform_ascend910b', 'platform_gpu'],
+          level_mark='level0', card_mark='onecard', essential_mark='essential')
 @pytest.mark.parametrize('i, j', [(32, 65), (31, 89), (31, 90), (31, 93), (30, 82), (30, 83), (30, 85)])
-@pytest.mark.gpu
 def test_reduce_i_j(i, j):
     t = Tester()
     a = np.random.normal(-0.5, 0.5, [3, 1280, i, j]).astype(np.float32)
@@ -58,9 +58,9 @@ def test_reduce_i_j(i, j):
     assert (t.run_check())
 
 
-@arg_mark(plat_marks=['platform_ascend910b'], level_mark='level0', card_mark='onecard', essential_mark='essential')
+@arg_mark(plat_marks=['platform_ascend910b', 'platform_gpu'],
+          level_mark='level0', card_mark='onecard', essential_mark='essential')
 @pytest.mark.parametrize('dims', [(1, 2, 3), (1, 3, 5), (1, 2, 5, 6), (5, 6), (0, 1, 2, 3, 4, 5, 6)])
-@pytest.mark.gpu
 def test_reduce_normalize(dims):
     t = Tester()
     shape = [6, 4, 2, 5, 1, 3, 8]
@@ -71,9 +71,9 @@ def test_reduce_normalize(dims):
     assert (t.run_check())
 
 
-@arg_mark(plat_marks=['platform_ascend910b'], level_mark='level0', card_mark='onecard', essential_mark='essential')
+@arg_mark(plat_marks=['platform_ascend910b', 'platform_gpu'],
+          level_mark='level0', card_mark='onecard', essential_mark='essential')
 @pytest.mark.parametrize('dim', [1001, 1024])
-@pytest.mark.gpu
 def test_reduce_atomic(dim):
     t = Tester()
     a = np.full([64, dim], 0.01, np.float32)
@@ -83,54 +83,53 @@ def test_reduce_atomic(dim):
     assert (t.run_check())
 
 
-@arg_mark(plat_marks=['platform_ascend910b'], level_mark='level0', card_mark='onecard', essential_mark='essential')
-@pytest.mark.parametrize("dvm_op, np_op", [(pytest.param(Tester.sum, np.sum, marks=pytest.mark.gpu)), (Tester.min, np.min), ((Tester.max, np.max))])
-@pytest.mark.parametrize('in_shape, dims', [[[511, 1024], (1,)], [[521, 1024], (1,)],
-                                            [[35053], (0,)],
-                                            [[120, 1], (0,)],  # lead 1 not include
-                                            [[1, 4, 120, 136], (0, 2, 3)],  # reduce with 1
-                                            [[120, 20, 1], (2,)],  # reduce one range with 1
-                                            [[1, 1, 1, 1, 5, 1, 1, 300, 1, 100], (0, 2, 4, 6, 8)],  # opensora bugfix
-                                            [[3, 4, 120, 136], (0, 2, 3)],  # from sdxl:  two atomic dim range
-                                            [[3, 1280, 2, 2], (0, 2, 3)],  # tile_size_ bugfix
-                                            [[128, 703], (0,)],  # reducey with tail=1: 40 blockdim: 703=18*39+1
-                                            [[1, 1024, 14, 14], (0, 2, 3)],  # from video chat: output axis not divided
-                                            [[11, 6000], (0,)],  # reducey red_size = 1
-                                            [[324, 9, 80], (0, 2)]
-                                            ])
+_REDUCE_CASES = [
+    ([511, 1024], (1,)),
+    ([521, 1024], (1,)),
+    ([35053], (0,)),
+    ([120, 1], (0,)),  # lead 1 not include
+    ([1, 4, 120, 136], (0, 2, 3)),  # reduce with 1
+    ([120, 20, 1], (2,)),  # reduce one range with 1
+    ([1, 1, 1, 1, 5, 1, 1, 300, 1, 100], (0, 2, 4, 6, 8)),  # opensora bugfix
+    ([3, 4, 120, 136], (0, 2, 3)),  # from sdxl:  two atomic dim range
+    ([3, 1280, 2, 2], (0, 2, 3)),  # tile_size_ bugfix
+    ([128, 703], (0,)),  # reducey with tail=1: 40 blockdim: 703=18*39+1
+    ([1, 1024, 14, 14], (0, 2, 3)),  # from video chat: output axis not divided
+    ([11, 6000], (0,)),  # reducey red_size = 1
+    ([324, 9, 80], (0, 2)),
+]
+
+
+def _check_reduce(dvm_op, np_op, in_shape, dims, dtype):
+    t = Tester()
+    a = np.random.normal(-0.5, 0.5, in_shape).astype(dtype)
+    x = t.load(a)
+    y = dvm_op(t, x, dims, True)
+    res = np_op(a, dims, keepdims=True)
+    t.store_expect(y, res, 1e-4)
+    assert (t.run_check())
+
+
+@arg_mark(plat_marks=['platform_ascend910b', 'platform_gpu'],
+          level_mark='level0', card_mark='onecard', essential_mark='essential')
+@pytest.mark.parametrize('dvm_op, np_op', [(Tester.sum, np.sum)])
+@pytest.mark.parametrize('in_shape, dims', _REDUCE_CASES)
 def test_reduce(dvm_op, np_op, in_shape, dims):
-    t = Tester()
-    a = np.random.normal(-0.5, 0.5, in_shape).astype(np.float32)
-    x = t.load(a)
-    y = dvm_op(t, x, dims, True)
-    res = np_op(a, dims, keepdims=True)
-    t.store_expect(y, res, 1e-4)
-    assert (t.run_check())
+    _check_reduce(dvm_op, np_op, in_shape, dims, np.float32)
 
 
 @arg_mark(plat_marks=['platform_ascend910b'], level_mark='level0', card_mark='onecard', essential_mark='essential')
-@pytest.mark.parametrize("dvm_op, np_op", [(Tester.min, np.min), ((Tester.max, np.max))])
-@pytest.mark.parametrize('in_shape, dims', [[[511, 1024], (1,)], [[521, 1024], (1,)],
-                                            [[35053], (0,)],
-                                            [[120, 1], (0,)],  # lead 1 not include
-                                            [[1, 4, 120, 136], (0, 2, 3)],  # reduce with 1
-                                            [[120, 20, 1], (2,)],  # reduce one range with 1
-                                            [[1, 1, 1, 1, 5, 1, 1, 300, 1, 100], (0, 2, 4, 6, 8)],  # opensora bugfix
-                                            [[3, 4, 120, 136], (0, 2, 3)],  # from sdxl:  two atomic dim range
-                                            [[3, 1280, 2, 2], (0, 2, 3)],  # tile_size_ bugfix
-                                            [[128, 703], (0,)],  # reducey with tail=1: 40 blockdim: 703=18*39+1
-                                            [[1, 1024, 14, 14], (0, 2, 3)],  # from video chat: output axis not divided
-                                            [[11, 6000], (0,)],  # reducey red_size = 1
-                                            [[324, 9, 80], (0, 2)]
-                                            ])
+@pytest.mark.parametrize('dvm_op, np_op', [(Tester.min, np.min), (Tester.max, np.max)])
+@pytest.mark.parametrize('in_shape, dims', _REDUCE_CASES)
+def test_reduce_min_max(dvm_op, np_op, in_shape, dims):
+    _check_reduce(dvm_op, np_op, in_shape, dims, np.float32)
+
+
+@arg_mark(plat_marks=['platform_ascend910b'], level_mark='level0', card_mark='onecard', essential_mark='essential')
+@pytest.mark.parametrize('dvm_op, np_op', [(Tester.min, np.min), (Tester.max, np.max)])
+@pytest.mark.parametrize('in_shape, dims', _REDUCE_CASES)
 def test_reduce_fp16(dvm_op, np_op, in_shape, dims):
-    t = Tester()
-    a = np.random.normal(-0.5, 0.5, in_shape).astype(np.float16)
-    x = t.load(a)
-    y = dvm_op(t, x, dims, True)
-    res = np_op(a, dims, keepdims=True)
-    t.store_expect(y, res, 1e-4)
-    assert (t.run_check())
+    _check_reduce(dvm_op, np_op, in_shape, dims, np.float16)
 
 
 @arg_mark(plat_marks=['platform_ascend910b'], level_mark='level0', card_mark='onecard', essential_mark='essential')
@@ -229,8 +228,8 @@ def test_multi_determ():
     assert (np.allclose(res_y, e_y, rtol=1e-8, atol=1e-8, equal_nan=True))
 
 
-@arg_mark(plat_marks=['platform_ascend910b'], level_mark='level0', card_mark='onecard', essential_mark='essential')
-@pytest.mark.gpu
+@arg_mark(plat_marks=['platform_ascend910b', 'platform_gpu'],
+          level_mark='level0', card_mark='onecard', essential_mark='essential')
 def test_elemwise_reduce():
     t = Tester()
     a = np.full([32, 2048], 0.01, np.float32)
@@ -277,11 +276,11 @@ def test_mixed_reduce_determ(dims):
         t.set_deterministic(False)
 
 
-@arg_mark(plat_marks=['platform_ascend910b'], level_mark='level0', card_mark='onecard', essential_mark='essential')
+@arg_mark(plat_marks=['platform_ascend910b', 'platform_gpu'],
+          level_mark='level0', card_mark='onecard', essential_mark='essential')
 @pytest.mark.parametrize('in_shape, dims', [[[1024, 1000], (0, 1)],
                                             [[3, 4, 120, 136], (0, 2, 3)],
                                             [[3, 1280, 2, 2], (0, 2, 3)]])
-@pytest.mark.gpu
 def test_reduce_insert_accumulate(in_shape, dims):
     t = Tester()
     a = np.random.normal(-0.5, 0.5, in_shape).astype(np.float32)
@@ -293,8 +292,8 @@ def test_reduce_insert_accumulate(in_shape, dims):
     assert (t.run_check())
 
 
-@arg_mark(plat_marks=['platform_ascend910b'], level_mark='level0', card_mark='onecard', essential_mark='essential')
-@pytest.mark.gpu
+@arg_mark(plat_marks=['platform_ascend910b', 'platform_gpu'],
+          level_mark='level0', card_mark='onecard', essential_mark='essential')
 def test_reduce_insert_accumulate_rank_3():
     t = Tester()
     a = np.random.normal(-0.5, 0.5, [32, 12, 1, 1]).astype(np.float32)

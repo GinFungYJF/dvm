@@ -13,7 +13,6 @@
 # limitations under the License.
 # ============================================================================
 
-import pytest
 import numpy as np
 from dvm.tester import Tester
 from tests.mark_utils import arg_mark
@@ -63,8 +62,8 @@ def test_implicit_broadcast():
         assert (t.check(out, (d1 + 0.15) * d2))
 
 
-@arg_mark(plat_marks=['platform_ascend910b'], level_mark='level0', card_mark='onecard', essential_mark='essential')
-@pytest.mark.gpu
+@arg_mark(plat_marks=['platform_ascend910b', 'platform_gpu'],
+          level_mark='level0', card_mark='onecard', essential_mark='essential')
 def test_reduce():
     t = Tester('vector:dyn')
     x = t.load([-1], "float32")
@@ -80,8 +79,8 @@ def test_reduce():
         assert (t.check(out, np.sum(d1, tuple(dims_shape), keepdims=True), 1e-4))
 
 
-@arg_mark(plat_marks=['platform_ascend910b'], level_mark='level0', card_mark='onecard', essential_mark='essential')
-@pytest.mark.gpu
+@arg_mark(plat_marks=['platform_ascend910b', 'platform_gpu'],
+          level_mark='level0', card_mark='onecard', essential_mark='essential')
 def test_reduce_round_tile():
     t = Tester('vector:dyn')
     x = t.load([-1, 2, 4, 3000], "float32")
@@ -95,8 +94,8 @@ def test_reduce_round_tile():
         assert (t.check(out, expect, 1e-4))
 
 
-@arg_mark(plat_marks=['platform_ascend910b'], level_mark='level0', card_mark='onecard', essential_mark='essential')
-@pytest.mark.gpu
+@arg_mark(plat_marks=['platform_ascend910b', 'platform_gpu'],
+          level_mark='level0', card_mark='onecard', essential_mark='essential')
 def test_reduce_stuff():
     t = Tester("vector:dyn")
     a = t.load([3, 1280, -1, -1], "float32")
@@ -132,8 +131,8 @@ def test_broadcast():
 
 
 # llava dynamic shape inference
-@arg_mark(plat_marks=['platform_ascend910b'], level_mark='level0', card_mark='onecard', essential_mark='essential')
-@pytest.mark.gpu
+@arg_mark(plat_marks=['platform_ascend910b', 'platform_gpu'],
+          level_mark='level0', card_mark='onecard', essential_mark='essential')
 def test_atomic_reduce():
     t = Tester('vector:dyn')
     para0 = t.load([-1], "float16")

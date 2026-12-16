@@ -18,10 +18,12 @@ import torch
 
 import torch_dvm
 from conftest import CUDA, check_fusion, fused
+from tests.mark_utils import arg_mark
 
 pytestmark = CUDA
 
 
+@arg_mark(plat_marks=['platform_gpu'], level_mark='level0', card_mark='onecard', essential_mark='essential')
 @pytest.mark.parametrize("inplace,shape,alpha", [(False, (), 1), (True, (8, 17), .25)])
 def test_tensor_add_without_producer_is_native(inplace, shape, alpha):
     x = torch.randn(shape, device="cuda")
@@ -38,6 +40,7 @@ def test_tensor_add_without_producer_is_native(inplace, shape, alpha):
         torch.testing.assert_close(alias, expected, rtol=0, atol=0)
 
 
+@arg_mark(plat_marks=['platform_gpu'], level_mark='level0', card_mark='onecard', essential_mark='essential')
 @pytest.mark.parametrize("dtype,producer", [
     (torch.float32, "left"), (torch.float16, "right"), (torch.bfloat16, "both"),
 ])
@@ -53,6 +56,7 @@ def test_tensor_add_consumes_pending_broadcast_inputs(dtype, producer):
     check_fusion(run, graphs={3 if producer == "both" else 2: 1})
 
 
+@arg_mark(plat_marks=['platform_gpu'], level_mark='level0', card_mark='onecard', essential_mark='essential')
 @pytest.mark.parametrize("op", ["add", "sum", "mean", "tanh"])
 def test_read_only_input_is_not_a_producer(op):
     x, y = [torch.randn(8, 17, device="cuda") for _ in range(2)]
@@ -65,6 +69,7 @@ def test_read_only_input_is_not_a_producer(op):
     check_fusion(run, graphs={1: 1})
 
 
+@arg_mark(plat_marks=['platform_gpu'], level_mark='level0', card_mark='onecard', essential_mark='essential')
 @pytest.mark.parametrize("consume", [
     pytest.param(torch.add, id="add"),
     pytest.param(lambda x, y: y.add_(x), id="add_"),
@@ -87,6 +92,7 @@ def test_recheck_producer_after_graph_trim(consume):
     assert stats["by_reason"]["GraphTooLarge"] == 1
 
 
+@arg_mark(plat_marks=['platform_gpu'], level_mark='level0', card_mark='onecard', essential_mark='essential')
 @pytest.mark.parametrize("operation", ["add", "mean"])
 def test_producer_alias_boundary_before_admission(operation):
     x = torch.arange(136, device="cuda", dtype=torch.float32).reshape(8, 17)
@@ -101,6 +107,7 @@ def test_producer_alias_boundary_before_admission(operation):
     torch.testing.assert_close(actual, expected, rtol=0, atol=0)
 
 
+@arg_mark(plat_marks=['platform_gpu'], level_mark='level0', card_mark='onecard', essential_mark='essential')
 @pytest.mark.parametrize("retain_rhs,broadcast", [(True, True), (False, False)])
 def test_add_inplace_consumes_pending_read_operand(retain_rhs, broadcast):
     target = torch.randn(8, 17, device="cuda")
@@ -122,6 +129,7 @@ def test_add_inplace_consumes_pending_read_operand(retain_rhs, broadcast):
         torch.testing.assert_close(rhs, expected_rhs, rtol=0, atol=0)
 
 
+@arg_mark(plat_marks=['platform_gpu'], level_mark='level0', card_mark='onecard', essential_mark='essential')
 @pytest.mark.parametrize("operation", ["sub_", "mul_", "div_"])
 def test_other_inplace_ops_materialize_pending_rhs(operation):
     x = torch.arange(1, 17, device="cuda", dtype=torch.float32)
@@ -133,6 +141,7 @@ def test_other_inplace_ops_materialize_pending_rhs(operation):
     check_fusion(run, graphs={1: 2})
 
 
+@arg_mark(plat_marks=['platform_gpu'], level_mark='level0', card_mark='onecard', essential_mark='essential')
 @pytest.mark.parametrize("destination", ["loaded", "pending", "same_as_rhs"])
 def test_add_inplace_keeps_write_boundary_for_graph_storage(destination):
     x, y = [torch.randn(8, 17, device="cuda") for _ in range(2)]
@@ -151,6 +160,7 @@ def test_add_inplace_keeps_write_boundary_for_graph_storage(destination):
     assert stats["by_reason"]["WriteAlias"] >= 1
 
 
+@arg_mark(plat_marks=['platform_gpu'], level_mark='level0', card_mark='onecard', essential_mark='essential')
 def test_add_inplace_pending_read_view_still_flushes():
     source = torch.randn(8, 17, device="cuda")
     view = source[1:]
@@ -164,6 +174,7 @@ def test_add_inplace_pending_read_view_still_flushes():
     torch.testing.assert_close(target, expected, rtol=0, atol=0)
 
 
+@arg_mark(plat_marks=['platform_gpu'], level_mark='level0', card_mark='onecard', essential_mark='essential')
 @pytest.mark.parametrize("op,strided,alpha", [("add_", True, 1.), ("sub_", False, .1), ("add", False, .1)])
 def test_rejected_add_sub_materializes_pending_rhs(op, strided, alpha):
     initial = torch.randn(8, 34, device="cuda")
@@ -176,6 +187,7 @@ def test_rejected_add_sub_materializes_pending_rhs(op, strided, alpha):
     check_fusion(run, graphs={1: 1})
 
 
+@arg_mark(plat_marks=['platform_gpu'], level_mark='level0', card_mark='onecard', essential_mark='essential')
 @pytest.mark.parametrize("mutate", ["source", "rhs", "target"])
 def test_add_inplace_preserves_reads_before_later_writes(mutate):
     x, y = [torch.randn(8, 17, device="cuda") for _ in range(2)]
@@ -190,6 +202,7 @@ def test_add_inplace_preserves_reads_before_later_writes(mutate):
     check_fusion(run, graphs={2: 1, 1: 1})
 
 
+@arg_mark(plat_marks=['platform_gpu'], level_mark='level0', card_mark='onecard', essential_mark='essential')
 def test_std_backward_splits_at_native_mean_and_preserves_inplace_output():
     x = torch.randn(4, 17, 768, device="cuda")
     grad = torch.randn(4, 17, 1, device="cuda")
@@ -215,6 +228,7 @@ def test_std_backward_splits_at_native_mean_and_preserves_inplace_output():
     torch.testing.assert_close(actual, expected, rtol=1e-5, atol=1e-7)
 
 
+@arg_mark(plat_marks=['platform_gpu'], level_mark='level0', card_mark='onecard', essential_mark='essential')
 def test_add_inplace_still_invalidates_saved_autograd_value():
     leaf = torch.randn(8, 17, device="cuda", requires_grad=True)
     target = leaf.clone()

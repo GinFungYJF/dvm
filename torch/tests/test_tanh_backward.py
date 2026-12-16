@@ -18,11 +18,13 @@ import torch
 
 import torch_dvm
 from conftest import CUDA, assert_signed_close, check_fusion, fused, run_eager_and_fused
+from tests.mark_utils import arg_mark
 
 pytestmark = CUDA
 tanh_backward = torch.ops.aten.tanh_backward.default
 
 
+@arg_mark(plat_marks=['platform_gpu'], level_mark='level0', card_mark='onecard', essential_mark='essential')
 def test_tanh_fuses_with_its_producer_and_preserves_fp32_bits():
     edges = torch.tensor([-0.0, 0.0, -1e-40, 1e-40, -1e-8, 1e-8,
                           -float("inf"), float("inf"), float("nan")], device="cuda")
@@ -32,12 +34,14 @@ def test_tanh_fuses_with_its_producer_and_preserves_fp32_bits():
     assert_signed_close(actual, expected)
 
 
+@arg_mark(plat_marks=['platform_gpu'], level_mark='level0', card_mark='onecard', essential_mark='essential')
 @pytest.mark.parametrize("dtype,graphs", [(torch.float16, {1: 1}), (torch.int32, {1: 1}), (torch.float64, {})])
 def test_tanh_native_dtype_fallback(dtype, graphs):
     x = torch.arange(-17, 18, device="cuda", dtype=dtype)
     check_fusion(lambda: (x * x).tanh(), graphs=graphs)
 
 
+@arg_mark(plat_marks=['platform_gpu'], level_mark='level0', card_mark='onecard', essential_mark='essential')
 def test_tanh_backward_matches_cuda_rounding_and_special_values():
     saved = torch.tensor(
         [-float("inf"), -2., -1., -.9999, -.75, -0., 0., .75, .9999, 1., 2.,
@@ -50,6 +54,7 @@ def test_tanh_backward_matches_cuda_rounding_and_special_values():
     assert_signed_close(actual, expected)
 
 
+@arg_mark(plat_marks=['platform_gpu'], level_mark='level0', card_mark='onecard', essential_mark='essential')
 def test_explicit_mul_and_sub_keep_separate_rounding():
     saved = torch.tensor([0.9, -0.9, 0.9999, -0.9999], device="cuda", dtype=torch.float32)
     ones = torch.ones_like(saved)
@@ -65,6 +70,7 @@ def test_explicit_mul_and_sub_keep_separate_rounding():
         assert torch.equal(got.view(torch.int32), want.view(torch.int32))
 
 
+@arg_mark(plat_marks=['platform_gpu'], level_mark='level0', card_mark='onecard', essential_mark='essential')
 @pytest.mark.parametrize("pending_saved", [False, True])
 def test_tanh_backward_requires_pending_gradient(pending_saved):
     grad = torch.randn(5, 17, device="cuda")
@@ -73,6 +79,7 @@ def test_tanh_backward_requires_pending_gradient(pending_saved):
                  graphs={1: 1} if pending_saved else {})
 
 
+@arg_mark(plat_marks=['platform_gpu'], level_mark='level0', card_mark='onecard', essential_mark='essential')
 @pytest.mark.parametrize("case", ["half", "mixed", "broadcast", "strided", "empty", "disabled"])
 def test_tanh_backward_native_fallback(case):
     dtype = torch.float16 if case == "half" else torch.float32
@@ -89,6 +96,7 @@ def test_tanh_backward_native_fallback(case):
     assert 2 not in stats["graph_sizes"]
 
 
+@arg_mark(plat_marks=['platform_gpu'], level_mark='level0', card_mark='onecard', essential_mark='essential')
 @pytest.mark.parametrize("retain", [False, True])
 def test_tanh_backward_stores_observable_intermediates(retain):
     grad = torch.randn(3, 7, 11, device="cuda")
@@ -104,6 +112,7 @@ def test_tanh_backward_stores_observable_intermediates(retain):
     assert stats["stores_skipped"] == (0 if retain else 2)
 
 
+@arg_mark(plat_marks=['platform_gpu'], level_mark='level0', card_mark='onecard', essential_mark='essential')
 def test_tanh_backward_out_materializes_pending_grad_and_writes_original_storage():
     grad = torch.randn(5, 17, device="cuda")
     saved = torch.randn_like(grad).tanh()
@@ -116,6 +125,7 @@ def test_tanh_backward_out_materializes_pending_grad_and_writes_original_storage
     torch.testing.assert_close(buffer, expected, rtol=0, atol=0)
 
 
+@arg_mark(plat_marks=['platform_gpu'], level_mark='level0', card_mark='twocard', essential_mark='essential')
 @pytest.mark.skipif(torch.cuda.device_count() < 2, reason="needs two CUDA devices")
 def test_tanh_backward_rejects_mixed_devices_after_materializing_grad():
     grad = torch.randn(17, device="cuda:0")
@@ -132,6 +142,7 @@ def test_tanh_backward_rejects_mixed_devices_after_materializing_grad():
     torch.testing.assert_close(pending, expected_grad, rtol=0, atol=0)
 
 
+@arg_mark(plat_marks=['platform_gpu'], level_mark='level0', card_mark='onecard', essential_mark='essential')
 def test_higher_order_autograd_through_fused_tanh():
     grad = torch.linspace(-2., 2., 257, device="cuda", requires_grad=True)
     x = torch.linspace(2., -2., 257, device="cuda", requires_grad=True)

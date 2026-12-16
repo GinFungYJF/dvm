@@ -114,16 +114,20 @@ source env_gpu.sh
 export LD_LIBRARY_PATH="$CUDA_HOME/lib64:$CUDA_HOME/lib${LD_LIBRARY_PATH:+:$LD_LIBRARY_PATH}"
 CUDA_ARCH=sm_70 bash build.sh -l -j8
 python -c "import dvm; print(dvm.__file__)"
-DEVICE_ID=0 python -m pytest -v tests/ut/test_elemwise.py -m gpu
+DEVICE_ID=0 python -m pytest -v tests/ut/test_elemwise.py -m platform_gpu
 ```
 
 To build the default multi-architecture `cu132` wheel for `torch_dvm`, use CUDA Toolkit 13.2
 (`nvcc` 13.2) and a Python environment with CUDA-enabled PyTorch where `torch.version.cuda == "13.2"`.
 Run `bash build.sh -t` in that environment. For other CUDA targets, see the [wheel installation guide](torch/README.md#installation).
 
-The two backends share build output names. Clean and rebuild when switching backends; when returning to Ascend,
-use a fresh shell or unset `DVM_ARCH` before sourcing `env.sh`. Select GPU-marked tests for CUDA validation and report
-the tested configuration and unsupported cases explicitly.
+The two backends share build output names. Clean and rebuild when switching backends. When returning to Ascend,
+use a fresh shell or unset `DVM_ARCH` before sourcing `env.sh`.
+
+With the CUDA build of DVM and a matching `torch_dvm` wheel installed, run
+`python -m pytest -m platform_gpu` from the repository root to select GPU tests in both `tests/ut` and `torch/tests`.
+Use `-m "platform_gpu and onecard"` for single-GPU tests or `-m "platform_gpu and twocard"` for two-GPU tests.
+Report the tested configuration and unsupported cases explicitly.
 
 ## Follow the code and documentation conventions
 
@@ -142,7 +146,7 @@ the tested configuration and unsupported cases explicitly.
 
 Run tests appropriate to the affected behavior after building DVM. Many tests in `tests/ut/` execute device kernels;
 the directory name does not imply that they can run on a CPU-only machine. Check each test's device requirements and
-the markers in [pytest.ini](tests/ut/pytest.ini).
+the markers in [pytest.ini](pytest.ini).
 
 | Change | Expected validation |
 | --- | --- |

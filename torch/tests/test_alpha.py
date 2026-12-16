@@ -18,10 +18,12 @@ import torch
 
 import torch_dvm
 from conftest import CUDA, assert_signed_close, check_fusion, fused, run_eager_and_fused
+from tests.mark_utils import arg_mark
 
 pytestmark = CUDA
 
 
+@arg_mark(plat_marks=['platform_gpu'], level_mark='level0', card_mark='onecard', essential_mark='essential')
 @pytest.mark.parametrize("op,dtype,alpha,left,right", [
     ("add", torch.float32, .1, (13, 1), (1, 17)), ("sub", torch.float16, -2, (), (3, 17)),
     ("add_", torch.bfloat16, .1, (8, 17), (17,)), ("sub_", torch.float32, .125, (3, 17), ()),
@@ -46,6 +48,7 @@ def test_tensor_alpha_broadcast_and_alias(op, dtype, alpha, left, right):
         torch.testing.assert_close(target, original, rtol=0, atol=0)
 
 
+@arg_mark(plat_marks=['platform_gpu'], level_mark='level0', card_mark='onecard', essential_mark='essential')
 @pytest.mark.parametrize("op,rhs", [
     ("add", "tensor"), ("sub_", "tensor"), ("add_", "python_scalar"), ("sub", "python_scalar"),
     ("add", "aten_scalar"), ("sub", "aten_scalar"), ("add_", "aten_scalar"), ("sub_", "aten_scalar"),
@@ -67,12 +70,14 @@ def test_scaled_alpha_fuses_without_intermediate_overflow(op, rhs):
     assert torch_dvm.stats()["emitted"] == (2 if rhs == "tensor" else 1)
 
 
+@arg_mark(plat_marks=['platform_gpu'], level_mark='level0', card_mark='onecard', essential_mark='essential')
 @pytest.mark.parametrize("op,dtype,alpha", [("sub", torch.float16, 1), ("add_", torch.bfloat16, 1.0003)])
 def test_scalar_alpha_preserves_opmath_precision(op, dtype, alpha):
     x = torch.tensor([-1. if op.startswith("add") else 1.], device="cuda", dtype=dtype)
     check_fusion(lambda: getattr(torch.ops.aten, op).Scalar(x.clone(), 1.0003, alpha), graphs={1: 1})
 
 
+@arg_mark(plat_marks=['platform_gpu'], level_mark='level0', card_mark='onecard', essential_mark='essential')
 @pytest.mark.parametrize("op,dtype,scalar_side", [
     ("add", torch.float16, None), ("sub", torch.bfloat16, "left"),
     ("add", torch.float16, "left"), ("add", torch.float16, "right"),
@@ -99,6 +104,7 @@ def test_alpha_does_not_round_product_to_low_precision(op, dtype, scalar_side):
     assert actual.abs().item() > 0
 
 
+@arg_mark(plat_marks=['platform_gpu'], level_mark='level0', card_mark='onecard', essential_mark='essential')
 @pytest.mark.parametrize("op,alpha", [
     ("add", 0), ("sub", -3), ("add_", 16777217), ("sub_", 2147483647),
     ("add", -2147483648), ("sub", 2147483648),
@@ -110,6 +116,7 @@ def test_int32_alpha_stays_integer(op, alpha):
     assert stats["emitted"] == 2
 
 
+@arg_mark(plat_marks=['platform_gpu'], level_mark='level0', card_mark='onecard', essential_mark='essential')
 @pytest.mark.parametrize("op,dtype,alpha", [
     ("add", torch.float32, True), ("sub", torch.float32, 1 + 0j), ("add_", torch.float32, 1e40),
     ("sub_", torch.int32, 1.), ("add", torch.int32, 2147483649), ("sub_", torch.int32, 2147483649),
@@ -128,6 +135,7 @@ def test_invalid_alpha_uses_native_error_after_flushing(op, dtype, alpha):
     assert torch_dvm.stats()["emitted"] == 1
 
 
+@arg_mark(plat_marks=['platform_gpu'], level_mark='level0', card_mark='onecard', essential_mark='essential')
 @pytest.mark.parametrize("op,dtype,alpha", [
     ("sub", torch.float32, 0), ("sub", torch.float32, 0.), ("add", torch.float32, -0.),
     ("sub", torch.float32, -(1 << 63)), ("add", torch.float32, (1 << 64) - 1),
@@ -142,6 +150,7 @@ def test_alpha_scalar_conversion_and_special_values(op, dtype, alpha):
     assert torch_dvm.stats()["graph_sizes"] == {2: 1}
 
 
+@arg_mark(plat_marks=['platform_gpu'], level_mark='level0', card_mark='onecard', essential_mark='essential')
 @pytest.mark.parametrize("op", ["sub", "add_"])
 def test_scaled_add_sub_backward(op):
     x = torch.randn(8, 17, device="cuda", requires_grad=True)
@@ -155,6 +164,7 @@ def test_scaled_add_sub_backward(op):
     check_fusion(run, rtol=1e-5, atol=1e-6)
 
 
+@arg_mark(plat_marks=['platform_gpu'], level_mark='level0', card_mark='onecard', essential_mark='essential')
 def test_scaled_bf16_add_preserves_nan_from_pending_multiply():
     # Several positive and negative NaN payloads, along with infinities and signed zeros.
     source = torch.tensor([0x7f81, 0x7fc0, 0x7fff, -127, -1, 0x7f80, -128, 0, -32768],
@@ -171,12 +181,14 @@ def test_scaled_bf16_add_preserves_nan_from_pending_multiply():
         assert_signed_close(got, want)
 
 
+@arg_mark(plat_marks=['platform_gpu'], level_mark='level0', card_mark='onecard', essential_mark='essential')
 @pytest.mark.parametrize("op,dtype,scalar", [("add", torch.int32, .5), ("sub", torch.float32, 1 + 2j)])
 def test_scaled_scalar_preserves_native_promotion(op, dtype, scalar):
     x = torch.arange(17, device="cuda", dtype=dtype)
     check_fusion(getattr(torch.ops.aten, op).Scalar, x, scalar, 2, graphs={})
 
 
+@arg_mark(plat_marks=['platform_gpu'], level_mark='level0', card_mark='onecard', essential_mark='essential')
 @pytest.mark.parametrize("op,cpu_first", [("add", True), ("sub", False), ("sub_", False)])
 def test_scaled_zero_dim_tensors_preserve_native_promotion(op, cpu_first):
     gpu = torch.tensor(1., device="cuda", dtype=torch.float32)
@@ -189,6 +201,7 @@ def test_scaled_zero_dim_tensors_preserve_native_promotion(op, cpu_first):
     check_fusion(run, graphs={})
 
 
+@arg_mark(plat_marks=['platform_gpu'], level_mark='level0', card_mark='onecard', essential_mark='essential')
 def test_scaled_sub_inplace_obeys_tensor_overlap():
     base = torch.arange(24, device="cuda", dtype=torch.float32)
     source, target = base[:-1], base[1:]
@@ -209,6 +222,7 @@ def test_scaled_sub_inplace_obeys_tensor_overlap():
     check_fusion(same_tensor, graphs={1: 1})
 
 
+@arg_mark(plat_marks=['platform_gpu'], level_mark='level0', card_mark='twocard', essential_mark='essential')
 @pytest.mark.skipif(torch.cuda.device_count() < 2, reason="needs two CUDA devices")
 def test_scaled_sub_checks_devices():
     with torch.cuda.device(0):
@@ -226,11 +240,13 @@ def test_scaled_sub_checks_devices():
         assert torch_dvm.stats()["emitted"] == 1
 
 
+@arg_mark(plat_marks=['platform_gpu'], level_mark='level0', card_mark='onecard', essential_mark='essential')
 def test_empty_scalar_add():
     empty = torch.empty(0, 3, device="cuda")
     check_fusion(torch.ops.aten.add.Scalar, empty, 2., .25, graphs={})
 
 
+@arg_mark(plat_marks=['platform_gpu'], level_mark='level0', card_mark='onecard', essential_mark='essential')
 @pytest.mark.parametrize("op,aten_scalar", [("add_", True), ("sub_", True), ("add_", False)])
 def test_disabled_scaled_inplace_materializes_producer(op, aten_scalar):
     x = torch.ones(17, device="cuda")

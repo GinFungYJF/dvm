@@ -27,6 +27,7 @@ from packaging.utils import canonicalize_name
 
 import torch_dvm
 from conftest import CUDA, assert_same, check_fusion, fused
+from tests.mark_utils import arg_mark
 
 
 def test_installed_fusion_package_works_on_its_own(tmp_path):
@@ -76,6 +77,7 @@ if torch.cuda.is_available():
     subprocess.run([sys.executable, "-c", code], env=env, check=True)
 
 
+@arg_mark(plat_marks=['platform_gpu'], level_mark='level0', card_mark='onecard', essential_mark='essential')
 @CUDA
 def test_disable_materializes_and_restores_native_dispatch():
     x = torch.arange(32, device="cuda", dtype=torch.float32)
@@ -88,6 +90,7 @@ def test_disable_materializes_and_restores_native_dispatch():
         assert torch_dvm.stats()["emitted"] == torch_dvm.stats()["flushes"] == 0
 
 
+@arg_mark(plat_marks=['platform_gpu'], level_mark='level0', card_mark='onecard', essential_mark='essential')
 @CUDA
 @pytest.mark.parametrize(
     "options",
@@ -110,6 +113,7 @@ def test_op_filter(options):
     assert_same(actual, expected)
 
 
+@arg_mark(plat_marks=['platform_gpu'], level_mark='level0', card_mark='onecard', essential_mark='essential')
 @CUDA
 @pytest.mark.parametrize("native,shape", [
     pytest.param(lambda x: torch.nn.functional.linear(x, x), (5, 5), id="linear"),
@@ -122,6 +126,7 @@ def test_native_escape_and_resume(native, shape):
     check_fusion(lambda: native(x * 2) + 1, graphs={1: 2})
 
 
+@arg_mark(plat_marks=['platform_gpu'], level_mark='level0', card_mark='onecard', essential_mark='essential')
 @CUDA
 def test_host_reads_submit_pending_work():
     x = torch.tensor(2.5, device="cuda")

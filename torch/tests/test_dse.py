@@ -20,10 +20,12 @@ import torch
 
 import torch_dvm
 from conftest import CUDA, assert_same, fused
+from tests.mark_utils import arg_mark
 
 pytestmark = CUDA
 
 
+@arg_mark(plat_marks=['platform_gpu'], level_mark='level0', card_mark='onecard', essential_mark='essential')
 def test_large_outputs_stay_in_one_graph():
     x = torch.ones(1 << 25, device="cuda", dtype=torch.float32)
     with fused():
@@ -35,6 +37,7 @@ def test_large_outputs_stay_in_one_graph():
     torch.testing.assert_close(actual, torch.full_like(x, 7))
 
 
+@arg_mark(plat_marks=['platform_gpu'], level_mark='level0', card_mark='onecard', essential_mark='essential')
 def test_empty_flush_discards_dead_outputs_and_allows_new_graphs():
     x, y = [torch.randn(1024, device="cuda") for _ in range(2)]
     expected = x * y
@@ -54,6 +57,7 @@ def test_empty_flush_discards_dead_outputs_and_allows_new_graphs():
     assert_same((first, second), (expected, 7 * y))
 
 
+@arg_mark(plat_marks=['platform_gpu'], level_mark='level0', card_mark='onecard', essential_mark='essential')
 def test_preserves_detached_storage_alias():
     base = torch.randn(1024, device="cuda")
     other = torch.randn_like(base)
@@ -66,6 +70,7 @@ def test_preserves_detached_storage_alias():
     torch.testing.assert_close(alias, expected)
 
 
+@arg_mark(plat_marks=['platform_gpu'], level_mark='level0', card_mark='onecard', essential_mark='essential')
 def test_preserves_autograd_saved_intermediate():
     x = torch.randn(1024, device="cuda", requires_grad=True)
     y = torch.randn_like(x, requires_grad=True)
@@ -79,6 +84,7 @@ def test_preserves_autograd_saved_intermediate():
     torch.testing.assert_close((actual, actual_grads), (expected, expected_grads))
 
 
+@arg_mark(plat_marks=['platform_gpu'], level_mark='level0', card_mark='onecard', essential_mark='essential')
 def test_empty_flush_releases_loads_from_failed_emitter():
     """A failed scalar conversion leaves a load but no output to materialise."""
     gc.collect()

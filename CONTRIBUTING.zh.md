@@ -90,14 +90,17 @@ source env_gpu.sh
 export LD_LIBRARY_PATH="$CUDA_HOME/lib64:$CUDA_HOME/lib${LD_LIBRARY_PATH:+:$LD_LIBRARY_PATH}"
 CUDA_ARCH=sm_70 bash build.sh -l -j8
 python -c "import dvm; print(dvm.__file__)"
-DEVICE_ID=0 python -m pytest -v tests/ut/test_elemwise.py -m gpu
+DEVICE_ID=0 python -m pytest -v tests/ut/test_elemwise.py -m platform_gpu
 ```
 
 构建 `torch_dvm` 默认的 `cu132` 多架构 wheel 时，使用 CUDA Toolkit 13.2（`nvcc` 13.2），并在所选 Python 环境中安装满足 `torch.version.cuda == "13.2"` 的 CUDA 版 PyTorch。
 在该环境中运行 `bash build.sh -t`。其他 CUDA 目标见 [wheel 安装说明](torch/README.zh.md#安装)。
 
-两个后端共用构建产物名称，切换后端时需清理并重新构建；切回 Ascend 时，使用新 Shell，或先清除 `DVM_ARCH` 再加载 `env.sh`。
-CUDA 验证请选择带 `gpu` 标记的测试，并明确记录已验证配置与不支持的用例。
+两个后端共用构建产物名称，切换后端时需清理并重新构建。切回 Ascend 时，使用新 Shell，或先清除 `DVM_ARCH` 再加载 `env.sh`。
+
+构建 CUDA 版 DVM 并安装匹配的 `torch_dvm` wheel 后，在仓库根目录运行 `python -m pytest -m platform_gpu`，
+即可同时选取 `tests/ut` 和 `torch/tests` 中的 GPU 用例。用 `-m "platform_gpu and onecard"` 筛选单卡用例，
+用 `-m "platform_gpu and twocard"` 筛选双卡用例。请明确记录已验证配置与不支持的用例。
 
 ## 遵循代码与文档约定
 
@@ -111,7 +114,7 @@ CUDA 验证请选择带 `gpu` 标记的测试，并明确记录已验证配置�
 ## 验证修改
 
 构建 DVM 后，根据受影响的行为选择测试。`tests/ut/` 中不少用例会执行设备 Kernel，不能仅凭目录名称认为它们可在纯 CPU 环境运行。
-请检查具体测试的设备要求及 [pytest.ini](tests/ut/pytest.ini) 中的标记。
+请检查具体测试的设备要求及 [pytest.ini](pytest.ini) 中的标记。
 
 | 修改类型 | 所需验证 |
 | --- | --- |

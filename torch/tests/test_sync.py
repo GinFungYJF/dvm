@@ -21,6 +21,7 @@ import torch
 
 import torch_dvm
 from conftest import CUDA, assert_same, fused
+from tests.mark_utils import arg_mark
 
 
 def _classes(api):
@@ -29,6 +30,7 @@ def _classes(api):
     return torch.Stream, torch.Event
 
 
+@arg_mark(plat_marks=['platform_gpu'], level_mark='level0', card_mark='onecard', essential_mark='essential')
 @CUDA
 @pytest.mark.parametrize("api,boundary", [
     ("cuda", "record"), ("generic", "wait"), ("cuda", "event_query"), ("generic", "event_sync"),
@@ -75,6 +77,7 @@ def test_boundary_submits_without_another_operator(api, boundary):
     assert_same(out, torch.full_like(a, 3))
 
 
+@arg_mark(plat_marks=['platform_gpu'], level_mark='level0', card_mark='onecard', essential_mark='essential')
 @CUDA
 @pytest.mark.parametrize("api", ["cuda", "generic"])
 def test_event_orders_two_nondefault_streams(api):
@@ -94,6 +97,7 @@ def test_event_orders_two_nondefault_streams(api):
     assert_same(result, (x * 2 + 1) * 3)
 
 
+@arg_mark(plat_marks=['platform_gpu'], level_mark='level0', card_mark='onecard', essential_mark='essential')
 @CUDA
 def test_accelerator_current_stream_and_recorded_event_are_wrapped():
     a = torch.ones(1024, device="cuda")
@@ -110,6 +114,7 @@ def test_accelerator_current_stream_and_recorded_event_are_wrapped():
     assert_same(out, torch.full_like(a, 3))
 
 
+@arg_mark(plat_marks=['platform_gpu'], level_mark='level0', card_mark='onecard', essential_mark='essential')
 @CUDA
 def test_capture_begin_excludes_previous_pending_work():
     a = torch.ones(32, device="cuda")
@@ -132,6 +137,7 @@ def test_capture_begin_excludes_previous_pending_work():
     assert_same(out, torch.full_like(a, 12))
 
 
+@arg_mark(plat_marks=['platform_gpu'], level_mark='level0', card_mark='onecard', essential_mark='essential')
 @CUDA
 def test_cuda_graph_context_and_replay_flush_pending_input_updates():
     a = torch.ones(4096, device="cuda")
@@ -181,6 +187,7 @@ def test_failed_enable_restores_hooks():
     assert torch.cuda.Event.record is original
 
 
+@arg_mark(plat_marks=['platform_gpu'], level_mark='level0', card_mark='onecard', essential_mark='essential')
 @CUDA
 def test_generic_objects_survive_disable_and_reenable():
     Stream, Event = torch.Stream, torch.Event
@@ -203,6 +210,7 @@ def test_generic_objects_survive_disable_and_reenable():
     assert_same(out, torch.full_like(a, 3))
 
 
+@arg_mark(plat_marks=['platform_gpu'], level_mark='level0', card_mark='onecard', essential_mark='essential')
 @CUDA
 def test_disable_preserves_a_later_wrapper(monkeypatch):
     original = torch.cuda.synchronize
