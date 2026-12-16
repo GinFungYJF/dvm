@@ -515,6 +515,16 @@ class DVM_API Kernel {
   NDObject *Copy(NDObject *input);
 
   /**
+   * @brief Emit an as_strided view operation. ONLY for eager kernel type.
+   * @param input input operation.
+   * @param shape target shape reference.
+   * @param stride stride of each target shape dim.
+   * @param storage_offset element offset from the input storage.
+   * @return the result operation.
+   */
+  NDObject *AsStrided(NDObject *input, IntArrayRef *shape, IntArrayRef *stride, size_t storage_offset);
+
+  /**
    * @brief Emit a concat operation. ONLY for view vector.
    * @param inputs array of input operations.
    * @param input_num number of inputs.

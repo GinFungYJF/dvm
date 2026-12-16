@@ -1712,6 +1712,11 @@ NDObject *Kernel::Permute(NDObject *input, IntArrayRef *dims) {
   return obj;
 }
 
+NDObject *Kernel::AsStrided(NDObject *input, IntArrayRef *shape, IntArrayRef *stride, size_t storage_offset) {
+  ASSERT(kernel_->KType() == KernelType::kEager);
+  return static_cast<_SplitKernel *>(kernel_)->AsStrided(input, shape, stride, storage_offset);
+}
+
 NDObject *Kernel::_Reduce(int op_type, NDObject *input, IntArrayRef *dims, bool keepdims) {
   if (input->type_id_ != DataType::kFloat32 && op_type == kSum) {
     return nullptr;

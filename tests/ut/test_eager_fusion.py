@@ -421,6 +421,7 @@ def test_eager_load_reuse():
 
 
 @arg_mark(plat_marks=['platform_ascend910b'], level_mark='level0', card_mark='onecard', essential_mark='essential')
+@pytest.mark.mix
 def test_eager_lazy_tuner():
     t = Tester("eager")
     Tester.set_lazy_tuning(True)
@@ -977,3 +978,71 @@ def test_eager_inout_inplace_reuse(mode):
     x3 = t.add(x1, x2)
     t.store_expect(x3, a * 0.8 + np.sum(a * 0.8, (1,), keepdims=True))
     assert(t.run_check())
+
+
+@arg_mark(plat_marks=['platform_ascend910b'], level_mark='level0', card_mark='onecard', essential_mark='essential')
+def test_eager_reshape_post_fusion():
+    '''Add -> Reshape -> Sub should fuse and unify shapes across reshape.'''
+    t = Tester("eager")
+    dst_shape = [100, 48, 64]
+    a0 = np.random.normal(-1, 1, [600, 512]).astype(np.float16)
+    b0 = np.random.normal(-1, 1, dst_shape).astype(np.float16)
+    x0 = t.load(a0)
+    x1 = t.add(x0, 0.01)
+    x2 = t.reshape(x1, dst_shape)
+    x3 = t.sub(x2, t.load(b0))
+    expect = np.reshape(a0 + 0.01, dst_shape) - b0
+    t.store_expect(x3, expect)
+    assert (t.run_check())
+
+
+@arg_mark(plat_marks=['platform_ascend910b'], level_mark='level0', card_mark='onecard', essential_mark='essential')
+@pytest.mark.parametrize('mode', ["eager", "eager:unify_ws"])
+def test_eager_reshape_post_fusion_fallback(mode):
+    t = Tester(mode)
+    a0 = np.random.normal(-1, 1, [600, 512]).astype(np.float16)
+    b0 = np.random.normal(-1, 1, [1, 512]).astype(np.float16)
+    c0 = np.random.normal(-1, 1, [3, 1, 256]).astype(np.float16)
+    x0 = t.add(t.load(a0), t.load(b0))
+    x1 = t.reshape(x0, [3, 400, 256])
+    x2 = t.sub(x1, t.load(c0))
+    t.store_expect(x2, np.reshape(a0 + b0, [3, 400, 256]) - c0)
+    assert (t.run_check())
+
+
+@arg_mark(plat_marks=['platform_ascend910b'], level_mark='level0', card_mark='onecard', essential_mark='essential')
+def test_eager_as_strided_reshape_fusion():
+    '''Contiguous as_strided should lower to Reshape and fuse with neighboring ops.'''
+    t = Tester("eager")
+    a0 = np.random.normal(-1, 1, [600, 512]).astype(np.float16)
+    b0 = np.ones([100, 48, 64], np.float16)
+    x0 = t.load(a0)
+    x1 = t.add(x0, 0.01)
+    x2 = t.as_strided(x1, [100, 48, 64], [3072, 64, 1])
+    x3 = t.sub(x2, t.load(b0))
+    expect = (a0 + 0.01).reshape([100, 48, 64]) - b0
+    t.store_expect(x3, expect)
+    assert (t.run_check())
+
+
+def _as_strided_expected(x, shape, stride, offset=0):
+    flat = x.reshape(-1)
+    return np.lib.stride_tricks.as_strided(
+        flat[offset:], shape=shape, strides=[s * x.itemsize for s in stride])
+
+
+@arg_mark(plat_marks=['platform_ascend910b'], level_mark='level0', card_mark='onecard', essential_mark='essential')
+@pytest.mark.parametrize('mode', ["eager", "eager:unify_ws"])
+def test_eager_as_strided_view_load(mode):
+    '''Non-reshape as_strided should split input area and create a ViewLoad boundary.'''
+    t = Tester(mode)
+    shape, stride, offset = [99, 48, 64], [3072, 64, 1], 5
+    a0 = np.random.normal(-1, 1, [600, 512]).astype(np.float16)
+    b0 = np.ones(shape, np.float16)
+    x0 = t.load(a0)
+    x1 = t.add(x0, 0.01)
+    x2 = t.as_strided(x1, shape, stride, offset)
+    x3 = t.sub(x2, t.load(b0))
+    expect = _as_strided_expected(a0 + 0.01, shape, stride, offset) - b0
+    t.store_expect(x3, expect)
+    assert (t.run_check())

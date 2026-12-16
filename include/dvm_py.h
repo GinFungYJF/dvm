@@ -200,6 +200,9 @@ class DVM_API KernelPy {
   py::object SliceDim(py::object input, int dim, py::object begin, py::object end) {
     return ObjToPy(kernel_.Slice(PyToObj(input), dim, GetScalarRef(begin), GetScalarRef(end)));
   }
+  py::object AsStrided(py::object input, py::object shape, py::object stride, size_t storage_offset) {
+    return ObjToPy(kernel_.AsStrided(PyToObj(input), GetShapeRef(shape), GetShapeRef(stride), storage_offset));
+  }
   py::object Copy(py::object input) { return ObjToPy(kernel_.Copy(PyToObj(input))); }
   py::object Concat(py::sequence inputs, int dim) {
     std::vector<NDObject *> objs;
@@ -391,6 +394,8 @@ static inline void RegDvmPy(const py::module &m) {
     .def("permute", &KernelPy::Permute, "emit permute op")
     .def("slice", &KernelPy::Slice, "emit slice op")
     .def("slice_dim", &KernelPy::SliceDim, "emit dim slice op")
+    .def("as_strided", &KernelPy::AsStrided, "create a strided view", py::arg("input"), py::arg("shape"),
+         py::arg("stride"), py::arg("storage_offset") = 0)
     .def("sum", &KernelPy::Reduce<ReduceOpType::kSum>, py::arg("input"), py::arg("dims"), py::arg("keepdims") = false,
          "emit sum")
     .def("max", &KernelPy::Reduce<ReduceOpType::kMax>, py::arg("input"), py::arg("dims"), py::arg("keepdims") = false,

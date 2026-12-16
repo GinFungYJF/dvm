@@ -1720,6 +1720,7 @@ class EagerArea {
   static constexpr uint64_t kPatReduce = 1;
   static constexpr uint64_t kPatView = 2;
   static constexpr uint64_t kPatCubeVec = 4;
+  static constexpr uint64_t kPatReshape = 8;
 
   EagerArea() {
     objects_.reserve(64);
@@ -1788,6 +1789,12 @@ class EagerArea {
     return true;
   }
 
+  bool ReshapeSpec(EagerArea *a, NDObject *op, _SplitKernel *k) {
+    if (!_SpecCheck(a, op, k)) return false;
+    spec_.op = op;
+    return true;
+  }
+
   bool ReduceSpec(EagerArea *a, NDObject *op, _SplitKernel *k) {
     if (!_SpecCheck(a, op, k)) return false;
     auto dims = static_cast<ReduceOp *>(op)->DimRef();
@@ -1813,13 +1820,33 @@ class EagerArea {
         if (static_cast<uint64_t>(red_size) < g_system.LocalMemSize() / (sizeof(float) * 4)) {
           spec_.op = op;
           spec_.SetRedTile(red_size);
-          a->state_ = EagerArea::kSubmitted;
           return true;
         }
         break;
       }
     }
     return false;
+  }
+
+  template <typename F>
+  void ForEachOp(F &&func) const {
+    for (auto a : fused_) {
+      for (auto op : a->objects_) func(op);
+    }
+    for (auto op : objects_) func(op);
+  }
+
+  template <typename F>
+  bool ForEachOpCheck(F &&func) const {
+    for (auto a : fused_) {
+      for (auto op : a->objects_) {
+        if (!func(op)) return false;
+      }
+    }
+    for (auto op : objects_) {
+      if (!func(op)) return false;
+    }
+    return true;
   }
 
   template <typename T>
@@ -1853,6 +1880,97 @@ class EagerArea {
         build_op(op);
       }
     } while (cur != this);
+  }
+
+  bool UnifyAffine(ReshapeOp *reshape, bool forward) {
+    const DimArray &dst_dims = forward ? reshape->lhs_->nd_.dims() : reshape->nd_.dims();
+    ReshapeOp::ChangeRange range;
+    while (reshape->VisitChangeRange(range)) {
+      int begin = range.begin;
+      int src_size = forward ? range.size : range.in_size;
+      int dst_size = forward ? range.in_size : range.size;
+      bool success = ForEachOpCheck([reshape, begin, src_size, dst_size](NDObject *op) -> bool {
+        auto ndd = op->Ndd();
+        if (ndd == nullptr || op == reshape) {
+          return true;
+        }
+        int dim_size = static_cast<int>(ndd->dims.size());
+        if ((op->obj_id_ == ObjectType::kLoad && op->CheckFlag(OBJ_FLAG_LOAD_FROM_CUBE)) ||
+            (op->obj_id_ == ObjectType::kPermute && !op->CheckFlag(OBJ_FLAG_BROKER_AFFINED))) {
+          return false;
+        }
+        if (begin < dim_size && src_size > 0) {
+          int check_size = std::min(src_size, dim_size - begin);
+          if (dst_size > 0) {
+            PropRange range;
+            range.base = begin + check_size - 1;
+            range.depth = check_size;
+            range.affine = PropRange::ELEMWISE;
+            op->FoldProp(range);
+            return range.depth == check_size;
+          } else {
+            for (int i = begin; i < begin + check_size; ++i) {
+              if (ndd->dims[i] != 1) return false;
+            }
+          }
+        }
+        return true;
+      });
+      if (!success) {
+        return false;
+      }
+      auto unify_op = [begin, src_size, &dst_dims, dst_size](NDObject *op) {
+        auto ndd = op->Ndd();
+        if (ndd == nullptr) return;
+        auto &dims = ndd->dims;
+        int dim_size = static_cast<int>(dims.size());
+        if (begin >= dim_size) {
+          if (dst_size > 0) {
+            dims.resize(begin + dst_size, 1);
+          }
+          return;
+        }
+        int dim_end = begin + src_size;
+        if (dim_end > dim_size) {
+          dims.resize(dim_end, 1);
+          dim_size = dim_end;
+        }
+        bool strict_elemwise = false;
+        for (int i = begin; i < dim_end; ++i) {
+          if (dims[i] != 1) {
+            strict_elemwise = true;
+            break;
+          }
+        }
+        if (int delta = dst_size - src_size; delta != 0) {
+          dims.resize(dim_size + delta);
+          if (delta > 0) {
+            for (int i = dim_size - 1; i >= dim_end; --i) {
+              dims[i + delta] = dims[i];
+            }
+          } else {
+            for (int i = dim_end; i < dim_size; ++i) {
+              dims[i + delta] = dims[i];
+            }
+          }
+        }
+        for (int i = 0; i < dst_size; ++i) {
+          dims[begin + i] = strict_elemwise ? dst_dims[begin + i] : 1;
+        }
+        op->DimChanged();
+      };
+      if (forward) {
+        unify_op(reshape);
+      }
+      ForEachOp([reshape, &unify_op](NDObject *op) {
+        if (op != reshape) {
+          unify_op(op);
+        }
+      });
+      range.begin += dst_size;
+    }
+    reshape->SetFlag(OBJ_FLAG_BROKER_AFFINED);
+    return true;
   }
 
   static EagerArea *Assign(_SplitKernel *k, size_t aid) {
@@ -2060,10 +2178,14 @@ void _SplitKernel::Split(NDObject *root, NDObject *dom, uint64_t pattern) {
           kernel_used_--;
           continue;
         }
-        if (input->obj_id_ == kReduce && (a->pattern_ & EagerArea::kPatReduce) && area->ReduceSpec(a, input, this)) {
-          continue;
-        }
         if (!input->IsLoad()) {
+          if ((input->obj_id_ == kReduce && (a->pattern_ & EagerArea::kPatReduce) &&
+               area->ReduceSpec(a, input, this)) ||
+              (input->obj_id_ == kReshape && (a->pattern_ & EagerArea::kPatReshape) &&
+               area->ReshapeSpec(a, input, this))) {
+            a->state_ = EagerArea::kSubmitted;
+            continue;
+          }
           a->state_ = EagerArea::kSubmitted;
         }
       } else if (aid > max_submit_id) {
@@ -2136,8 +2258,7 @@ void _SplitKernel::Append(NDObject *obj) {
     if (obj->obj_id_ == ObjectType::kReduce) {
       Split(obj, obj->lhs_, EagerArea::kPatReduce);
     } else if (obj->obj_id_ == ObjectType::kReshape) {
-      Split(obj, obj->lhs_);
-      areas_[GetArea(obj)].second->state_ = EagerArea::kSubmitted;
+      Split(obj, obj->lhs_, EagerArea::kPatReshape);
     }
   }
   objects_.push_back(obj);
@@ -2235,6 +2356,56 @@ NDObject *_SplitKernel::AppendCube(CubeOp *mm) {
 }
 
 namespace {
+bool IsAsStridedReshape(NDObject *input, IntArrayRef *shape, IntArrayRef *stride, size_t storage_offset) {
+  ASSERT(shape->size == stride->size && shape->size > 0);
+  if (storage_offset != 0) {
+    return false;
+  }
+  int64_t expected_size = 1;
+  for (int i = static_cast<int>(shape->size) - 1; i >= 0; --i) {
+    int64_t dim = shape->data[i];
+    ASSERT(dim > 0);
+    if (dim == 1) continue;
+    if (stride->data[i] != expected_size) return false;
+    expected_size *= dim;
+  }
+  int64_t input_size = 1;
+  for (size_t i = 0; i < input->shape_ref_->size; ++i) {
+    int64_t dim = input->shape_ref_->data[i];
+    ASSERT(dim > 0);
+    input_size *= dim;
+  }
+  return expected_size == input_size;
+}
+}  // namespace
+
+NDObject *_SplitKernel::AsStrided(NDObject *input, IntArrayRef *shape, IntArrayRef *stride,
+                                 size_t storage_offset) {
+  ASSERT(input != nullptr && shape != nullptr && stride != nullptr);
+  if (IsAsStridedReshape(input, shape, stride, storage_offset)) {
+    auto op = new ReshapeOp(input, shape);
+    Append(op);
+    return op;
+  }
+  NDAccess *store = GetStore(input);
+  if (store == nullptr) {
+    store = new NDStore(nullptr, input);
+    Append(store);
+    store->flags_ &= ~OBJ_FLAG_EAGER;
+  }
+  if (auto aid = GetArea(input); aid >= 0) {
+    areas_[aid].second->state_ = EagerArea::kSubmitted;
+  }
+  auto load = new NDViewLoad(nullptr, shape, stride, input->type_id_);
+  InitObjInfo(load);
+  SetStore(load, store);
+  load->Normalize(objects_);
+  load->ViewUpdate(storage_offset * ITEM_SIZE[input->type_id_]);
+  objects_.push_back(load);
+  return load;
+}
+
+namespace {
 class ReduceAffiner {
  public:
   ReduceAffiner(ReduceOp *red) {
@@ -2291,7 +2462,25 @@ class ReduceAffiner {
 };
 }  // namespace
 
-bool _SplitKernel::SpecFuse(EagerArea *area) {
+bool _SplitKernel::SpecFuse(EagerArea *area, std::vector<NDObject *> &stack) {
+  if (area->spec_.op->obj_id_ == ObjectType::kReshape) {
+    auto reshape = static_cast<ReshapeOp *>(area->spec_.op);
+    auto spec = areas_[GetArea(reshape)].second;
+    if (spec->UnifyAffine(reshape, false) || area->UnifyAffine(reshape, true)) {
+      area->DoFuse(spec, areas_);
+      return true;
+    }
+    auto load = Exchange(reshape, area->area_id_);
+    area->ForEachOp([reshape, load](NDObject *op) {
+      op->ForInput([reshape, load](NDObject *&input) {
+        if (input == reshape) input = load;
+      });
+    });
+    SetArea(load, area->area_id_);
+    area->objects_.push_back(load);
+    return false;
+  }
+  ASSERT(area->spec_.op->obj_id_ == ObjectType::kReduce);
   auto build_op = [this](NDObject *op) {
     temp_vec_.push_back(op);
     if (auto store = GetStore(op); store && store->addr_.gm) {
@@ -2300,9 +2489,9 @@ bool _SplitKernel::SpecFuse(EagerArea *area) {
     SetArea(op, -1);
   };
   auto spec = areas_[GetArea(area->spec_.op)].second;
-  spec->Build(ctx_->build_, build_op);
+  spec->Build(stack, build_op);
   size_t spec_ops_size = temp_vec_.size();
-  area->Build(ctx_->build_, build_op);
+  area->Build(stack, build_op);
   auto red = static_cast<ReduceOp *>(area->spec_.op);
   red->UnsetCum();
   bool success = area->spec_.GetRedTile() < VectorKernel::PreTileSizeLimit(temp_vec_);
@@ -2411,7 +2600,7 @@ void _SplitKernel::CodeGenR(const RelocEntry *relocs, size_t reloc_size, WsAlloc
     auto area = areas_[--area_used].second;
     if (area->area_id_ != area_used) continue;
     auto kernel = kernels_[--kidx];
-    if (area->spec_.Exist() && SpecFuse(area)) {
+    if (area->spec_.Exist() && SpecFuse(area, ctx_->build_)) {
       auto rm_k = kernels_[--kidx];
       kernel_used_--;
       for (int i = kidx; i < kernel_used_; ++i) {
@@ -2994,6 +3183,7 @@ uint64_t SplitEagerLazy::AllocArea(const EagerArea *area, WsAllocator *ws_alloc)
 }
 
 void SplitEagerLazy::CodeGenR(const RelocEntry *relocs, size_t reloc_size, WsAllocator *ws_alloc) {
+  static std::vector<NDObject *> spec_stack;
   for (auto reloc = relocs; reloc < relocs + reloc_size; ++reloc) {
     static_cast<NDAccess *>(reloc->io)->addr_.gm = reloc->addr;
   }
@@ -3013,7 +3203,7 @@ void SplitEagerLazy::CodeGenR(const RelocEntry *relocs, size_t reloc_size, WsAll
       continue;
     }
     SetLazyArea(kernels_[--kidx], area);
-    if (area->spec_.Exist() && SpecFuse(area)) {
+    if (area->spec_.Exist() && SpecFuse(area, spec_stack)) {
       auto rm_k = kernels_[--kidx];
       kernel_used_--;
       for (int i = kidx; i < kernel_used_; ++i) {

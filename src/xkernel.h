@@ -316,6 +316,7 @@ class _SplitKernel : public VKernel {
   int Launch(void *stream) override;
 
   NDObject *AppendCube(CubeOp *mm);
+  NDObject *AsStrided(NDObject *input, IntArrayRef *shape, IntArrayRef *stride, size_t storage_offset);
   void SlotCodeGen(const RelocEntry *relocs, size_t reloc_size);
 
   static NDAccess *GetStore(NDObject *obj) { return reinterpret_cast<NDAccess *>(obj->insn_); }
@@ -369,7 +370,7 @@ class _SplitKernel : public VKernel {
 
   void Split(NDObject *root, NDObject *dom, uint64_t pattern = 0);
   NDObject *Exchange(NDObject *input, int to_aid);
-  bool SpecFuse(EagerArea *area);
+  bool SpecFuse(EagerArea *area, std::vector<NDObject *> &stack);
   void BuildKernel(EagerVector *kernel, const EagerArea *area, WsAllocator *ws_alloc);
   void RelocBinds();
 
