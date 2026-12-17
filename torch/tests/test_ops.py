@@ -123,6 +123,31 @@ def test_cast_rounding_and_producer_gate():
 
 
 @arg_mark(plat_marks=['platform_gpu'], level_mark='level0', card_mark='onecard', essential_mark='essential')
+@pytest.mark.parametrize("dtype", [torch.float32, torch.float16])
+def test_bfloat16_cast_round_trip(dtype):
+    x = torch.linspace(-3, 3, 513, device="cuda", dtype=dtype)
+    check_fusion(lambda: x.bfloat16(), graphs={})
+
+    def run():
+        rounded = (x * .5).bfloat16()
+        return rounded, rounded.to(dtype)
+
+    check_fusion(run, graphs={3: 1})
+
+
+@arg_mark(plat_marks=['platform_gpu'], level_mark='level0', card_mark='onecard', essential_mark='essential')
+def test_bfloat16_cast_preserves_view_strides():
+    x = torch.randn(2, 1, 7, device="cuda")
+
+    def run():
+        view = (x * .5).as_strided(x.shape, (7, 91, 1))
+        return view.bfloat16()
+
+    actual, expected = run_eager_and_fused(run)
+    torch.testing.assert_close(actual, expected, rtol=0, atol=0, check_stride=True)
+
+
+@arg_mark(plat_marks=['platform_gpu'], level_mark='level0', card_mark='onecard', essential_mark='essential')
 @pytest.mark.parametrize("op,dtype", [("maximum", torch.float16), ("minimum", torch.bfloat16),
                                       ("minimum", torch.float32), ("maximum", torch.int32)])
 def test_minmax(op, dtype):

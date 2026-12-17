@@ -573,17 +573,25 @@ at::Tensor WrapAutocastNllLoss(const at::Tensor &scores, const at::Tensor &targe
   return loss;
 }
 
+bool IsBFloat16Cast(at::ScalarType src, std::optional<at::ScalarType> dst) {
+  return (src == at::kBFloat16 && (dst == at::kFloat || dst == at::kHalf)) ||
+         (dst == at::kBFloat16 && (src == at::kFloat || src == at::kHalf));
+}
+
 at::Tensor WrapToCopy(const at::Tensor &input, std::optional<at::ScalarType> dtype,
                       std::optional<at::Layout> layout, std::optional<at::Device> device,
                       std::optional<bool> pin_memory, bool non_blocking, std::optional<at::MemoryFormat> format) {
-  const bool widen = input.scalar_type() == at::kHalf && dtype == at::kFloat;
-  const bool narrow = input.scalar_type() == at::kFloat && dtype == at::kHalf && GraphManager::HasPending();
-  if (!in_native_kernel && (widen || narrow) && (!device || *device == input.device()) &&
+  const auto src = input.scalar_type();
+  const bool widen = src == at::kHalf && dtype == at::kFloat;
+  const bool narrow = src == at::kFloat && dtype == at::kHalf;
+  const bool try_cast = widen || ((narrow || IsBFloat16Cast(src, dtype)) && GraphManager::HasPending());
+  if (!in_native_kernel && try_cast && (!device || *device == input.device()) &&
       (!layout || *layout == at::kStrided) && !pin_memory.value_or(false) && !non_blocking &&
       (!format || *format == at::MemoryFormat::Preserve || *format == at::MemoryFormat::Contiguous)) {
     GraphManager &gm = GraphManager::Instance();
-    if (CanFuseSoftmaxCast(input, widen ? kSoftmaxForward : kSoftmaxBackward) ||
-        (widen && !GraphManager::HasPending() && CanDeferForAdd(input))) {
+    const bool softmax_cast =
+      (widen || narrow) && CanFuseSoftmaxCast(input, widen ? kSoftmaxForward : kSoftmaxBackward);
+    if (softmax_cast || (widen && !GraphManager::HasPending() && CanDeferForAdd(input))) {
       auto lock = gm.Lock();
       if (widen) {
         auto output = AllocateCast(input, *dtype, format);
