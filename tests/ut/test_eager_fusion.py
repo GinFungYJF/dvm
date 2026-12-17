@@ -1047,3 +1047,25 @@ def test_eager_as_strided_view_load(mode):
     expect = _as_strided_expected(a0 + 0.01, shape, stride, offset) - b0
     t.store_expect(x3, expect)
     assert (t.run_check())
+
+
+@arg_mark(plat_marks=['platform_ascend910b'], level_mark='level0', card_mark='onecard', essential_mark='essential')
+@pytest.mark.parametrize("mode", ["eager", "eager:lazy"])
+def test_eager_trans_fractal(mode):
+    t = Tester(mode)
+    a = np.random.normal(0, 1, (3, 1000, 900)).astype(np.float32)
+    x0 = t.view_load([3, 900, 1000], [1000*900, 1, 900], a)
+    x1 = t.add(x0, 0.1)
+    t.view_store_expect(x1, [1000*900, 1000, 1], a.transpose(0, 2, 1) + 0.1)
+    assert (t.run_check())
+
+
+@arg_mark(plat_marks=['platform_ascend910b'], level_mark='level0', card_mark='onecard', essential_mark='essential')
+def test_eager_trans_fractal_fallback():
+    t = Tester("eager")
+    a = np.random.normal(0, 1, (200, 4000)).astype(np.float32)
+    D, STEP = 10, 4000//10
+    x0 = t.view_load([200, D], [4000, STEP], a)
+    x1 = t.mul(x0, 0.7)
+    t.view_store_expect(x1, [10, 1], a[:, ::STEP] * 0.7)
+    assert (t.run_check())
