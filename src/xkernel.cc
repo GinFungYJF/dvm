@@ -1684,7 +1684,7 @@ class EagerVector : public VectorKernel {
       return 0;
     }
     const int64_t live_peak = Analyze();
-    if (TryEmitPointwise(live_peak)) return 0;
+    if (TryEmitGpuProgram(live_peak)) return 0;
     const int64_t tile_size_limit = TileSizeLimit(live_peak);
     TileUpdate update;
     ShapeTiling(tile_size_limit, core_total, update);
