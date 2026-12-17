@@ -394,7 +394,7 @@ class VKernelS : public VectorKernel {
   void ManualTiling();
 
   int broker_num_{-1};
-  int last_broker_;
+  ReshapeOp *last_broker_{nullptr};
   VKernel *stage_kernel_{nullptr};
   SchGenHelper *sch_gen_{nullptr};
 

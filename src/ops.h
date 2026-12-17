@@ -834,6 +834,7 @@ class ReshapeOp : public CopyOp {
 
   static void ShapeProp(NDObject *op, int64_t &sym_dim_next);
   bool VisitChangeRange(ChangeRange &range);
+  ReshapeOp *prev_broker_{nullptr};
 
  protected:
   IntArrayRef *dst_shape_ref_;

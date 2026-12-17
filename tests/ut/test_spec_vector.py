@@ -175,6 +175,31 @@ def test_spec_dead_code():
 
 
 @arg_mark(plat_marks=['platform_ascend910b'], level_mark='level0', card_mark='onecard', essential_mark='essential')
+def test_spec_shared_scalar_across_reduction_reshapes():
+    t = Tester("vector:spec,dyn", use_pass_opt=True)
+    x, y = t.load([-1, -1], "float32"), t.load([-1], "float32")
+    row_shape, matrix_shape = t.int_array(), t.int_array()
+    total = t.sum(x, [1], False)
+    t.spec_next()
+    zero = t.full(0.0, [], "float32")
+    masked = t.select(t.greater(y, 0.0), total, t.broadcast(zero, row_shape))
+    col = t.broadcast(t.reshape(masked, [-1, 1]), matrix_shape)
+    values = t.select(t.less(x, 3.0), t.broadcast(zero, matrix_shape), x)
+    out = t.store(t.add(col, values))
+    # Reuse the same graph for fused execution and reduction fallback.
+    for n, c in [(32, 64), (3, 65536)]:
+        a = (np.arange(n * c, dtype=np.float32) % 11).reshape(n, c)
+        b = np.arange(n, dtype=np.float32) % 3
+        row_shape.update([n])
+        matrix_shape.update([n, c])
+        t.input(x, a)
+        t.input(y, b)
+        t.run()
+        expected = np.where(b > 0, a.sum(axis=1), 0.0)[:, None] + np.where(a < 3, 0.0, a)
+        assert t.check(out, expected, 0)
+
+
+@arg_mark(plat_marks=['platform_ascend910b'], level_mark='level0', card_mark='onecard', essential_mark='essential')
 def test_auto_spec_broadcast():
     t = Tester("vector:spec,priv1")
     a = np.random.normal(0.0, 0.3, [6000]).astype(np.float32)

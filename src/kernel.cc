@@ -2118,6 +2118,17 @@ inline void SetPdHead(NDObject *op, NDObject *head) { op->insn_ = reinterpret_ca
 inline NDObject *GetPdHead(NDObject *op) { return reinterpret_cast<NDObject *>(op->insn_); }
 inline bool IsBroker(NDObject *op) { return op->obj_id_ == kReshape; }
 
+void MarkLiveOps(const std::vector<NDObject *> &ops) {
+  for (auto op : ops) {
+    op->reuse_dep_ = op->IsStore();
+  }
+  for (auto it = ops.rbegin(); it != ops.rend(); ++it) {
+    if (auto op = *it; op->reuse_dep_) {
+      op->ForInput([](NDObject *in) { in->reuse_dep_ = 1; });
+    }
+  }
+}
+
 bool ResolveBrokerDiamond(std::vector<NDObject *> &objects, int prop_num) {
   struct _Redirector final : public CloneHelper {
     NDObject *GetClone(NDObject *op) override {
@@ -2229,7 +2240,6 @@ void VKernelS::BrokerInit() {
     return;
   }
 RETRY:
-  last_broker_ = 0;
   int idx = build_ops_.size() - 1;
   for (auto it = build_ops_.rbegin(); it != build_ops_.rend(); ++it) {
     auto op = *it;
@@ -2239,9 +2249,7 @@ RETRY:
       head = op;
       SetPdHead(op, head);
     }
-    if (IsBroker(op)) {
-      if (!last_broker_) last_broker_ = op->index_;
-    } else {
+    if (!IsBroker(op)) {
       op->ForInput([head, op](NDObject *input) {
         auto input_head = GetPdHead(input);
         if (input_head == nullptr) {
@@ -2277,6 +2285,17 @@ RETRY:
       }
     }
     goto RETRY;
+  }
+  // A redirected branch can still supply shapes to the fallback kernel.
+  // Keep it in build_ops_, but only let reshapes reachable from stores drive propagation.
+  MarkLiveOps(build_ops_);
+  last_broker_ = nullptr;
+  for (auto op : build_ops_) {
+    if (IsBroker(op) && op->reuse_dep_) {
+      auto broker = static_cast<ReshapeOp *>(op);
+      broker->prev_broker_ = last_broker_;
+      last_broker_ = broker;
+    }
   }
 }
 
@@ -2486,17 +2505,11 @@ class DomainUnifier {
 };
 
 bool VKernelS::BrokerAffine() {
-  if (auto broker_num = broker_num_; broker_num > 0) {
+  if (last_broker_) {
     DomainUnifier unifier(objects_);
-    for (int idx = last_broker_; broker_num > 0; --idx) {
-      auto op = build_ops_[idx];
-      ASSERT(!IsBroker(op) || op->prop_id_ != op->lhs_->prop_id_);
-      if (op->obj_id_ == kReshape) {
-        if (!unifier.Process(static_cast<ReshapeOp *>(op))) return false;
-      } else {
-        continue;
-      }
-      broker_num--;
+    for (auto op = last_broker_; op; op = op->prev_broker_) {
+      ASSERT(op->prop_id_ != op->lhs_->prop_id_);
+      if (!unifier.Process(op)) return false;
     }
   }
   return true;
@@ -3004,14 +3017,7 @@ void _SpecVector::BuildFallKernel(bool dyn_shape) {
       while (uf[i] != i) { uf[i] = uf[uf[i]]; i = uf[i]; }
       return i;
     };
-    for (auto op : build_ops_) {
-      op->reuse_dep_ = op->IsStore() ? 1 : 0;
-    }
-    for (auto it = build_ops_.rbegin(); it != build_ops_.rend(); ++it) {
-      if (auto op = *it; op->reuse_dep_) {
-        op->ForInput([](NDObject *in) { in->reuse_dep_ = 1; });
-      }
-    }
+    MarkLiveOps(build_ops_);
     for (size_t i = 0; i < build_ops_.size(); ++i) {
       auto op = build_ops_[i];
       if (!op->reuse_dep_) {
