@@ -22,10 +22,12 @@ from torch.utils.checkpoint import checkpoint
 
 import torch_dvm
 from conftest import CUDA, check_fusion, fused
+from tests.mark_utils import arg_mark
 
 pytestmark = CUDA
 
 
+@arg_mark(plat_marks=['platform_gpu'], level_mark='level0', card_mark='onecard', essential_mark='essential')
 @pytest.mark.parametrize("shape,dim,dtype", [
     ((4, 128), -1, torch.float16), ((2, 3, 7), 1, torch.bfloat16), ((2, 2049), -1, torch.float32),
 ])
@@ -42,6 +44,7 @@ def test_softmax_backward_with_pending_gradient(shape, dim, dtype):
     assert stats["emitted"] == 4
 
 
+@arg_mark(plat_marks=['platform_gpu'], level_mark='level0', card_mark='onecard', essential_mark='essential')
 @pytest.mark.parametrize("fuse_forward", [False, True])
 def test_attention_forward_and_backward(fuse_forward):
     """Check query, key and value gradients with dropout and transposed heads."""
@@ -77,6 +80,7 @@ def test_attention_forward_and_backward(fuse_forward):
         torch.testing.assert_close(actual_input.grad, reference_input.grad, rtol=1e-4, atol=1e-5)
 
 
+@arg_mark(plat_marks=['platform_gpu'], level_mark='level0', card_mark='onecard', essential_mark='essential')
 def test_masked_attention_backward():
     x = torch.randn(2, 3, 17, 17, device="cuda", dtype=torch.bfloat16, requires_grad=True)
     keep = torch.rand(2, 1, 17, 17, device="cuda") > .3
@@ -89,6 +93,7 @@ def test_masked_attention_backward():
     check_fusion(run)
 
 
+@arg_mark(plat_marks=['platform_gpu'], level_mark='level0', card_mark='onecard', essential_mark='essential')
 @pytest.mark.parametrize("checkpointed", [False, True])
 def test_layernorm_saved_values_and_scalar_backward(checkpointed):
     torch.manual_seed(17)
@@ -110,6 +115,7 @@ def test_layernorm_saved_values_and_scalar_backward(checkpointed):
     check_fusion(run, rtol=1e-4, atol=1e-5)
 
 
+@arg_mark(plat_marks=['platform_gpu'], level_mark='level0', card_mark='onecard', essential_mark='essential')
 def test_neg_and_scalar_division_backward():
     x = torch.randn(5, 37, device="cuda", requires_grad=True)
     weight = torch.randn_like(x)
@@ -122,6 +128,7 @@ def test_neg_and_scalar_division_backward():
     check_fusion(run, rtol=1e-5, atol=1e-6)
 
 
+@arg_mark(plat_marks=['platform_gpu'], level_mark='level0', card_mark='onecard', essential_mark='essential')
 def test_fusion_resumes_after_native_exception():
     x = torch.randn(4, 8, device="cuda")
     expected = x * 2 + 1

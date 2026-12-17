@@ -20,9 +20,9 @@ from dvm.tester import Tester
 from tests.mark_utils import arg_mark
 
 
-@arg_mark(plat_marks=['platform_ascend910b'], level_mark='level0', card_mark='onecard', essential_mark='essential')
+@arg_mark(plat_marks=['platform_ascend910b', 'platform_gpu'],
+          level_mark='level0', card_mark='onecard', essential_mark='essential')
 @pytest.mark.parametrize('type', [np.float16, np.float32, np.int32])
-@pytest.mark.gpu
 def test_broadcast_x(type):
     t = Tester()
     a = np.random.normal(0, 1, [16, 1]).astype(type)
@@ -32,9 +32,9 @@ def test_broadcast_x(type):
     assert (t.run_check())
 
 
-@arg_mark(plat_marks=['platform_ascend910b'], level_mark='level0', card_mark='onecard', essential_mark='essential')
+@arg_mark(plat_marks=['platform_ascend910b', 'platform_gpu'],
+          level_mark='level0', card_mark='onecard', essential_mark='essential')
 @pytest.mark.parametrize('type', [np.float16, np.float32, np.int32])
-@pytest.mark.gpu
 def test_broadcast_x_2(type):
     t = Tester()
     a = np.random.normal(0, 1, [16, 1]).astype(type)
@@ -47,9 +47,9 @@ def test_broadcast_x_2(type):
     assert (t.run_check())
 
 
-@arg_mark(plat_marks=['platform_ascend910b'], level_mark='level0', card_mark='onecard', essential_mark='essential')
+@arg_mark(plat_marks=['platform_ascend910b', 'platform_gpu'],
+          level_mark='level0', card_mark='onecard', essential_mark='essential')
 @pytest.mark.parametrize('type', [np.float16, np.float32, np.int32])
-@pytest.mark.gpu
 def test_broadcast_y(type):
     t = Tester()
     a = np.random.normal(0, 1, [1, 32]).astype(type)
@@ -59,9 +59,9 @@ def test_broadcast_y(type):
     assert (t.run_check())
 
 
-@arg_mark(plat_marks=['platform_ascend910b'], level_mark='level0', card_mark='onecard', essential_mark='essential')
+@arg_mark(plat_marks=['platform_ascend910b', 'platform_gpu'],
+          level_mark='level0', card_mark='onecard', essential_mark='essential')
 @pytest.mark.parametrize('type', [np.float16, np.float32])
-@pytest.mark.gpu
 def test_broadcast_multi(type):
     t = Tester()
     a = np.random.normal(0, 1, [10, 33, 64]).astype(type)
@@ -76,8 +76,8 @@ def test_broadcast_multi(type):
     assert (t.run_check())
 
 
-@arg_mark(plat_marks=['platform_ascend910b'], level_mark='level0', card_mark='onecard', essential_mark='essential')
-@pytest.mark.gpu
+@arg_mark(plat_marks=['platform_ascend910b', 'platform_gpu'],
+          level_mark='level0', card_mark='onecard', essential_mark='essential')
 def test_broadcast_large_shape():
     src_shape = [20, 30, 1, 50]
     dst_shape = [20, 30, 40, 50]
@@ -105,8 +105,8 @@ def test_broadcast_int64(src_shape, dst_shape):
     assert (t.run_check())
 
 
-@arg_mark(plat_marks=['platform_ascend910b'], level_mark='level0', card_mark='onecard', essential_mark='essential')
-@pytest.mark.gpu
+@arg_mark(plat_marks=['platform_ascend910b', 'platform_gpu'],
+          level_mark='level0', card_mark='onecard', essential_mark='essential')
 def test_broadcastx_repeat_overflow():
     t = Tester()
     np.random.seed(1)
@@ -118,8 +118,8 @@ def test_broadcastx_repeat_overflow():
     assert (t.run_check())
 
 
-@arg_mark(plat_marks=['platform_ascend910b'], level_mark='level0', card_mark='onecard', essential_mark='essential')
-@pytest.mark.gpu
+@arg_mark(plat_marks=['platform_ascend910b', 'platform_gpu'],
+          level_mark='level0', card_mark='onecard', essential_mark='essential')
 def test_broadcastx_unalign_load():
     t = Tester()
     np.random.seed(1)
@@ -131,8 +131,8 @@ def test_broadcastx_unalign_load():
     assert (t.run_check())
 
 
-@arg_mark(plat_marks=['platform_ascend910b'], level_mark='level0', card_mark='onecard', essential_mark='essential')
-@pytest.mark.gpu
+@arg_mark(plat_marks=['platform_ascend910b', 'platform_gpu'],
+          level_mark='level0', card_mark='onecard', essential_mark='essential')
 def test_broadcastx_bf16():
     t = Tester()
     np.random.seed(1)
@@ -144,8 +144,8 @@ def test_broadcastx_bf16():
     assert (t.run_check())
 
 
-@arg_mark(plat_marks=['platform_ascend910b'], level_mark='level0', card_mark='onecard', essential_mark='essential')
-@pytest.mark.gpu
+@arg_mark(plat_marks=['platform_ascend910b', 'platform_gpu'],
+          level_mark='level0', card_mark='onecard', essential_mark='essential')
 def test_broadcast_s():
     t = Tester()
     x = t.full(0.2, [2, 64], "float32")
@@ -153,9 +153,9 @@ def test_broadcast_s():
     assert (t.run_check())
 
 
-@arg_mark(plat_marks=['platform_ascend910b'], level_mark='level0', card_mark='onecard', essential_mark='essential')
+@arg_mark(plat_marks=['platform_ascend910b', 'platform_gpu'],
+          level_mark='level0', card_mark='onecard', essential_mark='essential')
 @pytest.mark.parametrize('scalar', [0.0, 0.2, True])
-@pytest.mark.gpu
 def test_broadcast_s_bool(scalar):
     t = Tester()
     x = t.full(scalar, [2, 64], "bool")
@@ -253,8 +253,8 @@ def test_broadcast_store_rank_4(lead_dim):
     t.tile(0, 1, 2)
 
 
-@arg_mark(plat_marks=['platform_ascend910b'], level_mark='level0', card_mark='onecard', essential_mark='essential')
-@pytest.mark.gpu
+@arg_mark(plat_marks=['platform_ascend910b', 'platform_gpu'],
+          level_mark='level0', card_mark='onecard', essential_mark='essential')
 def test_broadcast_bool():
     t = Tester()
     a0 = np.array([[True]]).astype(bool)
@@ -264,8 +264,8 @@ def test_broadcast_bool():
     assert (t.run_check())
 
 
-@arg_mark(plat_marks=['platform_ascend910b'], level_mark='level0', card_mark='onecard', essential_mark='essential')
-@pytest.mark.gpu
+@arg_mark(plat_marks=['platform_ascend910b', 'platform_gpu'],
+          level_mark='level0', card_mark='onecard', essential_mark='essential')
 def test_broadcastx_repeat_unalign():
     t = Tester()
     a = np.random.normal(0, 1, [555555, 1]).astype(np.float16)

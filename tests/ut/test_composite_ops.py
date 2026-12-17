@@ -19,9 +19,6 @@ from dvm.tester import Tester
 from tests.mark_utils import arg_mark
 
 
-pytestmark = pytest.mark.gpu
-
-
 def gelu(x):
     return 0.5 * x * (1 + np.tanh(np.sqrt(2 / np.pi) * (x + 0.044715 * np.power(x, 3))))
 
@@ -36,7 +33,8 @@ def Tanh(t, x):  # tanh(x) = (e^x - e^{-x})/(e^x + e^{-x})
     return div
 
 
-@arg_mark(plat_marks=['platform_ascend910b'], level_mark='level0', card_mark='onecard', essential_mark='essential')
+@arg_mark(plat_marks=['platform_ascend910b', 'platform_gpu'],
+          level_mark='level0', card_mark='onecard', essential_mark='essential')
 @pytest.mark.parametrize('type', [np.float16, np.float32])
 def test_gelu_tanh(type):
     t = Tester()
@@ -48,7 +46,8 @@ def test_gelu_tanh(type):
     assert (t.run_check())
 
 
-@arg_mark(plat_marks=['platform_ascend910b'], level_mark='level0', card_mark='onecard', essential_mark='essential')
+@arg_mark(plat_marks=['platform_ascend910b', 'platform_gpu'],
+          level_mark='level0', card_mark='onecard', essential_mark='essential')
 @pytest.mark.parametrize('type', [np.float16, np.float32])
 def test_gelu_expander_8_op(type):
     t = Tester()

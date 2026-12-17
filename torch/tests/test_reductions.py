@@ -20,10 +20,12 @@ import torch
 
 import torch_dvm
 from conftest import CUDA, check_fusion, fused
+from tests.mark_utils import arg_mark
 
 pytestmark = CUDA
 
 
+@arg_mark(plat_marks=['platform_gpu'], level_mark='level0', card_mark='onecard', essential_mark='essential')
 @pytest.mark.parametrize("name,shape,dims,keepdim,dtype,out_dtype", [
     ("sum", (251,), None, False, torch.float16, torch.float32),
     ("mean", (64, 1001), (0,), True, torch.float32, None),
@@ -39,6 +41,7 @@ def test_reduction_shape_and_accumulator_dtype(name, shape, dims, keepdim, dtype
     check_fusion(lambda: getattr(torch, name)(x * 1, dim=dims, keepdim=keepdim, dtype=out_dtype), graphs={2: 1})
 
 
+@arg_mark(plat_marks=['platform_gpu'], level_mark='level0', card_mark='onecard', essential_mark='essential')
 @pytest.mark.parametrize("name", ["sum", "mean"])
 def test_cast_before_accumulation_and_nonfinite_values(name):
     x = torch.tensor([[1.0004, -1.], [65520., -65504.], [float("inf"), -float("inf")],
@@ -46,6 +49,7 @@ def test_cast_before_accumulation_and_nonfinite_values(name):
     check_fusion(lambda: getattr(torch, name)(x * 1, dim=1, dtype=torch.float16), graphs={2: 1})
 
 
+@arg_mark(plat_marks=['platform_gpu'], level_mark='level0', card_mark='onecard', essential_mark='essential')
 @pytest.mark.parametrize("name,dims", [("sum", None), ("mean", None), ("sum", 0), ("mean", -1)])
 def test_standalone_reduction_is_native(name, dims):
     x = torch.randn(8, 17, device="cuda")
@@ -53,6 +57,7 @@ def test_standalone_reduction_is_native(name, dims):
     check_fusion(lambda: fn(x) if dims is None else fn(x, dim=dims), graphs={})
 
 
+@arg_mark(plat_marks=['platform_gpu'], level_mark='level0', card_mark='onecard', essential_mark='essential')
 def test_reduction_after_explicit_flush():
     x = torch.randn(8, 17, device="cuda")
     with fused():
@@ -63,6 +68,7 @@ def test_reduction_after_explicit_flush():
     torch.testing.assert_close(actual, (x * 2).sum(dim=0), rtol=0, atol=0)
 
 
+@arg_mark(plat_marks=['platform_gpu'], level_mark='level0', card_mark='onecard', essential_mark='essential')
 def test_reduction_keeps_live_intermediate_and_fuses_tail():
     x = torch.randn(8, 257, device="cuda")
 
@@ -74,6 +80,7 @@ def test_reduction_keeps_live_intermediate_and_fuses_tail():
     assert stats["stores_skipped"] == 1
 
 
+@arg_mark(plat_marks=['platform_gpu'], level_mark='level0', card_mark='onecard', essential_mark='essential')
 def test_reduce_broadcast_and_multiple_reductions():
     x = torch.randn(8, 33, 65, device="cuda")
 
@@ -84,6 +91,7 @@ def test_reduce_broadcast_and_multiple_reductions():
     check_fusion(run, graphs={4: 1}, rtol=1e-4, atol=1e-4)
 
 
+@arg_mark(plat_marks=['platform_gpu'], level_mark='level0', card_mark='onecard', essential_mark='essential')
 @pytest.mark.parametrize("name,shape,dtype,out_dtype", [
     ("sum", (0,), torch.float32, None), ("mean", (2, 3, 0), torch.float32, None),
     ("sum", (3, 5), torch.int32, None), ("mean", (3, 5), torch.int64, torch.float32),
@@ -99,6 +107,7 @@ def test_native_reduction_inputs(name, shape, dtype, out_dtype):
     check_fusion(run, graphs={} if dtype in (torch.int64, torch.float64) else {1: 1})
 
 
+@arg_mark(plat_marks=['platform_gpu'], level_mark='level0', card_mark='onecard', essential_mark='essential')
 @pytest.mark.parametrize("name,kwargs,disabled", [
     ("sum", {"dtype": torch.float64}, False), ("mean", {}, True),
 ])
@@ -108,6 +117,7 @@ def test_rejected_reduction_materializes_producer(name, kwargs, disabled):
                  **({"disable_ops": name} if disabled else {}))
 
 
+@arg_mark(plat_marks=['platform_gpu'], level_mark='level0', card_mark='onecard', essential_mark='essential')
 @pytest.mark.parametrize("dims", [(0, -2), (2,), (-3,)])
 def test_invalid_dimensions_flush_before_native_error(dims):
     x = torch.randn((3, 5), device="cuda")
@@ -119,6 +129,7 @@ def test_invalid_dimensions_flush_before_native_error(dims):
     torch.testing.assert_close(actual, (x * 2).sum(dim=1))
 
 
+@arg_mark(plat_marks=['platform_gpu'], level_mark='level0', card_mark='onecard', essential_mark='essential')
 def test_deterministic_reduction_uses_native_kernel():
     x = torch.randn((64, 1001), device="cuda")
     enabled = torch.are_deterministic_algorithms_enabled()
@@ -134,12 +145,14 @@ def test_deterministic_reduction_uses_native_kernel():
         torch.use_deterministic_algorithms(enabled, warn_only=warn_only)
 
 
+@arg_mark(plat_marks=['platform_gpu'], level_mark='level0', card_mark='onecard', essential_mark='essential')
 @pytest.mark.parametrize("rank,graphs", [(10, {2: 1}), (11, {})])
 def test_reduction_rank_limit(rank, graphs):
     x = torch.ones((2,) * rank, device="cuda")
     check_fusion(lambda: (x * 1).sum(dim=-1), graphs=graphs)
 
 
+@arg_mark(plat_marks=['platform_gpu'], level_mark='level0', card_mark='onecard', essential_mark='essential')
 def test_many_reduction_branches_trim_and_resume():
     x = torch.ones(8, 33, device="cuda")
     stats = check_fusion(lambda: [(x + i).sum(dim=0) * .5 for i in range(80)])
@@ -147,6 +160,7 @@ def test_many_reduction_branches_trim_and_resume():
     assert stats["by_reason"]["GraphTooLarge"] > 0
 
 
+@arg_mark(plat_marks=['platform_gpu'], level_mark='level0', card_mark='onecard', essential_mark='essential')
 def test_same_storage_different_shape_reduction():
     x = torch.arange(15, dtype=torch.float32, device="cuda").reshape(3, 5)
     view = x.view(5, 3)
@@ -163,6 +177,7 @@ def test_same_storage_different_shape_reduction():
     torch.testing.assert_close((base_sum, view_sum), expected, rtol=0, atol=0)
 
 
+@arg_mark(plat_marks=['platform_gpu'], level_mark='level0', card_mark='onecard', essential_mark='essential')
 def test_noncontiguous_reduction_and_out_buffer():
     x = torch.randn(3, 5, device="cuda")
     out = torch.empty(3, device="cuda")

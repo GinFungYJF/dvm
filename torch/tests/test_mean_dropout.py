@@ -20,6 +20,7 @@ import torch
 
 import torch_dvm
 from conftest import CUDA, assert_signed_close, check_fusion, fused, run_eager_and_fused
+from tests.mark_utils import arg_mark
 
 pytestmark = CUDA
 dropout_backward = torch.ops.aten.native_dropout_backward
@@ -42,6 +43,7 @@ def close(actual, expected):
     torch.testing.assert_close(actual, expected, rtol=1e-5, atol=3e-6, equal_nan=True)
 
 
+@arg_mark(plat_marks=['platform_gpu'], level_mark='level0', card_mark='onecard', essential_mark='essential')
 @pytest.mark.parametrize("shape,offset,direct_scalar,retain", [
     ((32, 128, 768), 0, False, False), ((17,), 7, True, True), ((4, 5, 128), 7, True, False),
 ])
@@ -64,6 +66,7 @@ def test_broadcast_div_accumulate_dropout(shape, offset, direct_scalar, retain):
     assert stats["stores_skipped"] == int(not retain)
 
 
+@arg_mark(plat_marks=['platform_gpu'], level_mark='level0', card_mark='onecard', essential_mark='essential')
 def test_consecutive_dropout_backwards_keep_only_live_stores():
     x = torch.randn(4, 5, 1, device="cuda").expand(4, 5, 128)
     initial = torch.randn(x.shape, device="cuda")
@@ -77,6 +80,7 @@ def test_consecutive_dropout_backwards_keep_only_live_stores():
     assert stats["stores_skipped"] == 2
 
 
+@arg_mark(plat_marks=['platform_gpu'], level_mark='level0', card_mark='onecard', essential_mark='essential')
 @pytest.mark.parametrize("write_first", [False, True])
 def test_compact_storage_write_obeys_read_order(write_first):
     initial = torch.randn(4, 5, 1, device="cuda")
@@ -94,6 +98,7 @@ def test_compact_storage_write_obeys_read_order(write_first):
     close(compact, initial * 2)
 
 
+@arg_mark(plat_marks=['platform_gpu'], level_mark='level0', card_mark='onecard', essential_mark='essential')
 def test_broadcast_view_of_pending_dense_storage_flushes():
     value = torch.randn(2, 3, 17, device="cuda")
     view = value.as_strided(value.shape, (3, 1, 0))
@@ -105,6 +110,7 @@ def test_broadcast_view_of_pending_dense_storage_flushes():
     close(actual, expected)
 
 
+@arg_mark(plat_marks=['platform_gpu'], level_mark='level0', card_mark='onecard', essential_mark='essential')
 @pytest.mark.parametrize("direct_scalar,divisor", [(False, -3.), (True, .25), (True, 0.),
                                                     (False, float("inf")), (True, float("nan"))])
 def test_broadcast_divisor_values(direct_scalar, divisor):
@@ -114,6 +120,7 @@ def test_broadcast_divisor_values(direct_scalar, divisor):
     check_fusion(divide, x, divisor, direct_scalar, graphs=graphs, rtol=1e-5, atol=3e-6)
 
 
+@arg_mark(plat_marks=['platform_gpu'], level_mark='level0', card_mark='onecard', essential_mark='essential')
 @pytest.mark.parametrize("layout", ["prefix_gap", "multiple_expansions", "nonlast_expansion", "rank11", "empty"])
 def test_unsupported_broadcast_layouts_fall_back(layout):
     if layout == "prefix_gap":
@@ -129,6 +136,7 @@ def test_unsupported_broadcast_layouts_fall_back(layout):
     check_fusion(torch.ops.aten.div.Scalar, x, 7, graphs={})
 
 
+@arg_mark(plat_marks=['platform_gpu'], level_mark='level0', card_mark='onecard', essential_mark='essential')
 @pytest.mark.parametrize("dtype,strided_mask,disable", [
     (torch.float16, False, ""), (torch.float64, False, ""), (torch.float32, True, ""),
     (torch.float32, False, "div"), (torch.float32, False, "native_dropout_backward"),
@@ -142,6 +150,7 @@ def test_chain_fallbacks(dtype, strided_mask, disable):
     assert 3 not in stats["graph_sizes"]
 
 
+@arg_mark(plat_marks=['platform_gpu'], level_mark='level0', card_mark='onecard', essential_mark='essential')
 @pytest.mark.parametrize("scale,pending", [(1 / .9, False), (0., True), (-2., True), (float("inf"), True)])
 def test_dropout_admission_and_special_values(scale, pending):
     grad = torch.tensor([float("nan"), float("inf"), -float("inf"), 0., -0., 1.], device="cuda")
@@ -152,6 +161,7 @@ def test_dropout_admission_and_special_values(scale, pending):
     assert_signed_close(actual, expected, rtol=1e-5, atol=3e-6)
 
 
+@arg_mark(plat_marks=['platform_gpu'], level_mark='level0', card_mark='onecard', essential_mark='essential')
 def test_autograd_mean_and_residual_gradient():
     initial = torch.randn(4, 5, 128, device="cuda")
     full_grad = torch.randn_like(initial)

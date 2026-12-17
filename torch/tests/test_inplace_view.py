@@ -18,10 +18,12 @@ import torch
 
 import torch_dvm
 from conftest import CUDA, check_fusion, fused
+from tests.mark_utils import arg_mark
 
 pytestmark = CUDA
 
 
+@arg_mark(plat_marks=['platform_gpu'], level_mark='level0', card_mark='onecard', essential_mark='essential')
 def test_inplace_chain_and_native_copy():
     x, y = [torch.randn(32, device="cuda") for _ in range(2)]
 
@@ -35,6 +37,7 @@ def test_inplace_chain_and_native_copy():
     check_fusion(run)
 
 
+@arg_mark(plat_marks=['platform_gpu'], level_mark='level0', card_mark='onecard', essential_mark='essential')
 def test_views_read_pending_base_with_correct_offset_and_stride():
     x = torch.randn(128, device="cuda")
 
@@ -47,6 +50,7 @@ def test_views_read_pending_base_with_correct_offset_and_stride():
     check_fusion(run)
 
 
+@arg_mark(plat_marks=['platform_gpu'], level_mark='level0', card_mark='onecard', essential_mark='essential')
 def test_view_write_and_resize_after_pending():
     x = torch.arange(32, device="cuda", dtype=torch.float32)
 
@@ -60,6 +64,7 @@ def test_view_write_and_resize_after_pending():
     check_fusion(run)
 
 
+@arg_mark(plat_marks=['platform_gpu'], level_mark='level0', card_mark='onecard', essential_mark='essential')
 def test_scalar_and_detach_opt_out_preserves_boundary():
     x = torch.randn(17, device="cuda")
     with fused(disable_ops="mul,detach"):
@@ -71,6 +76,7 @@ def test_scalar_and_detach_opt_out_preserves_boundary():
     torch.testing.assert_close(actual, (x + 1) * 2 - 3)
 
 
+@arg_mark(plat_marks=['platform_gpu'], level_mark='level0', card_mark='onecard', essential_mark='essential')
 def test_detach_keeps_only_surviving_alias_and_chain():
     x = torch.randn(1024, device="cuda")
     expected_alias = x + 1
@@ -86,6 +92,7 @@ def test_detach_keeps_only_surviving_alias_and_chain():
     torch.testing.assert_close(actual, expected)
 
 
+@arg_mark(plat_marks=['platform_gpu'], level_mark='level0', card_mark='onecard', essential_mark='essential')
 def test_detach_stops_gradient_without_flushing():
     x = torch.randn(32, device="cuda", requires_grad=True)
     with fused():
@@ -97,6 +104,7 @@ def test_detach_stops_gradient_without_flushing():
     torch.testing.assert_close(grad, 4 * x)
 
 
+@arg_mark(plat_marks=['platform_gpu'], level_mark='level0', card_mark='onecard', essential_mark='essential')
 def test_detached_alias_mutation_resolves_pending_reads():
     x = torch.randn(1024, device="cuda")
     expected_original = x * 2
@@ -114,6 +122,7 @@ def test_detached_alias_mutation_resolves_pending_reads():
     torch.testing.assert_close(alias, expected_original)
 
 
+@arg_mark(plat_marks=['platform_gpu'], level_mark='level0', card_mark='onecard', essential_mark='essential')
 def test_detached_alias_preserves_saved_tensor_version_check():
     x = torch.randn(1024, device="cuda", requires_grad=True)
     with fused():

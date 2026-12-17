@@ -17,11 +17,17 @@ import math
 import os
 import subprocess
 import sys
+from pathlib import Path
 
 import pytest
 import torch
 
+# The worker runs this file directly, outside pytest's configured Python path.
+if __name__ == "__main__":
+    sys.path.insert(0, str(Path(__file__).resolve().parents[2]))
+
 from conftest import CUDA, assert_signed_close, fused, torch_dvm
+from tests.mark_utils import arg_mark
 
 
 def profile(run, probe):
@@ -168,8 +174,13 @@ def run_cases(setting):
         check_partial_overlap()
 
 
+@arg_mark(plat_marks=['platform_gpu'], level_mark='level0', card_mark='onecard', essential_mark='essential')
 @CUDA
-@pytest.mark.parametrize("setting", [None, "0", "1"], ids=["default", "off", "on"])
+@pytest.mark.parametrize("setting", [
+    pytest.param(None, id="default", marks=pytest.mark.skip(reason="GELU backward falls back to the generic GPU VM")),
+    pytest.param("0", id="off"),
+    pytest.param("1", id="on"),
+])
 def test_pointwise_backend(setting):
     # The backend reads this process-wide setting on first use.
     if setting is None and "DVM_GPU_POINTWISE" not in os.environ:

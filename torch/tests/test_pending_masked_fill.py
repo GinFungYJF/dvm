@@ -18,10 +18,12 @@ import torch
 
 import torch_dvm
 from conftest import CUDA, check_fusion, fused
+from tests.mark_utils import arg_mark
 
 pytestmark = CUDA
 
 
+@arg_mark(plat_marks=['platform_gpu'], level_mark='level0', card_mark='onecard', essential_mark='essential')
 @pytest.mark.parametrize("dtype,retain_intermediates", [(torch.float16, True), (torch.bfloat16, False)])
 def test_std_gradient_preparation_and_mask_share_a_graph(dtype, retain_intermediates):
     std = torch.tensor([0., .5, 1., 2.], device="cuda", dtype=dtype).repeat(128).reshape(32, 16, 1)
@@ -41,6 +43,7 @@ def test_std_gradient_preparation_and_mask_share_a_graph(dtype, retain_intermedi
     assert stats["stores_skipped"] == (0 if retain_intermediates else 2)
 
 
+@arg_mark(plat_marks=['platform_gpu'], level_mark='level0', card_mark='onecard', essential_mark='essential')
 def test_masked_write_preserves_old_consumers_and_updates_detached_alias():
     x = torch.arange(32 * 16, device="cuda", dtype=torch.float32).reshape(32, 16)
     mask = x[:1] == 2
@@ -55,6 +58,7 @@ def test_masked_write_preserves_old_consumers_and_updates_detached_alias():
     check_fusion(run, graphs={4: 1})
 
 
+@arg_mark(plat_marks=['platform_gpu'], level_mark='level0', card_mark='onecard', essential_mark='essential')
 def test_repeated_masked_writes_keep_each_predicate_value():
     x = torch.arange(32, device="cuda", dtype=torch.float32)
 
@@ -71,6 +75,7 @@ def test_repeated_masked_writes_keep_each_predicate_value():
     check_fusion(run, graphs={5: 1})
 
 
+@arg_mark(plat_marks=['platform_gpu'], level_mark='level0', card_mark='onecard', essential_mark='essential')
 @pytest.mark.parametrize("first_inplace", [False, True])
 def test_masked_write_keeps_boundary_for_any_earlier_memory_load(first_inplace):
     x = torch.arange(32 * 16, device="cuda", dtype=torch.float32).reshape(32, 16)
@@ -87,6 +92,7 @@ def test_masked_write_keeps_boundary_for_any_earlier_memory_load(first_inplace):
     assert stats["by_reason"]["WriteAlias"] >= 1
 
 
+@arg_mark(plat_marks=['platform_gpu'], level_mark='level0', card_mark='onecard', essential_mark='essential')
 def test_masked_write_preserves_read_mask_view_boundary():
     x = torch.arange(32 * 16, device="cuda", dtype=torch.float32).reshape(32, 1, 16)
     mask = torch.tensor([True, False] * 8, device="cuda").reshape(1, 1, 16)
@@ -102,6 +108,7 @@ def test_masked_write_preserves_read_mask_view_boundary():
     assert stats["by_reason"]["WriteAlias"] >= 1
 
 
+@arg_mark(plat_marks=['platform_gpu'], level_mark='level0', card_mark='onecard', essential_mark='essential')
 def test_masked_write_to_view_of_pending_inplace_result_flushes():
     x = torch.arange(32 * 16, device="cuda", dtype=torch.float32).reshape(32, 16)
     view = x[1:]
@@ -116,6 +123,7 @@ def test_masked_write_to_view_of_pending_inplace_result_flushes():
     torch.testing.assert_close(x, expected, rtol=0, atol=0)
 
 
+@arg_mark(plat_marks=['platform_gpu'], level_mark='level0', card_mark='onecard', essential_mark='essential')
 @pytest.mark.parametrize("retain_alias", [False, True])
 def test_masked_write_dse_preserves_live_alias(retain_alias):
     x = torch.arange(32, device="cuda", dtype=torch.float32)
@@ -135,6 +143,7 @@ def test_masked_write_dse_preserves_live_alias(retain_alias):
         assert torch_dvm.stats()["stores_skipped"] == 1
 
 
+@arg_mark(plat_marks=['platform_gpu'], level_mark='level0', card_mark='onecard', essential_mark='essential')
 def test_masked_write_after_trim_uses_materialized_value():
     x = torch.ones(32, device="cuda")
     mask = torch.arange(32, device="cuda") < 8
@@ -148,6 +157,7 @@ def test_masked_write_after_trim_uses_materialized_value():
     torch.testing.assert_close(value, torch.full_like(x, 63).masked_fill(mask, -3), rtol=0, atol=0)
 
 
+@arg_mark(plat_marks=['platform_gpu'], level_mark='level0', card_mark='onecard', essential_mark='essential')
 @pytest.mark.parametrize("failure", ["overflow", "mask_dtype", "shape"])
 def test_failed_pending_masked_write_preserves_value_and_graph_recovery(failure):
     x = torch.ones(32, 16, device="cuda", dtype=torch.float16)
@@ -162,6 +172,7 @@ def test_failed_pending_masked_write_preserves_value_and_graph_recovery(failure)
     torch.testing.assert_close(later, torch.full_like(x, 6), rtol=0, atol=0)
 
 
+@arg_mark(plat_marks=['platform_gpu'], level_mark='level0', card_mark='onecard', essential_mark='essential')
 def test_pending_masked_write_autograd_and_saved_version():
     base = torch.randn(32, 16, device="cuda")
     mask = base == 0
@@ -185,6 +196,7 @@ def test_pending_masked_write_autograd_and_saved_version():
         saved.backward()
 
 
+@arg_mark(plat_marks=['platform_gpu'], level_mark='level0', card_mark='onecard', essential_mark='essential')
 def test_std_backward_with_zero_variance_and_nan_rows():
     base = torch.randn(32, 128, 768, device="cuda")
     base[0, 0] = 1

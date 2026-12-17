@@ -19,10 +19,8 @@ from dvm.tester import Tester
 from tests.mark_utils import arg_mark
 
 
-pytestmark = pytest.mark.gpu
-
-
-@arg_mark(plat_marks=['platform_ascend910b'], level_mark='level0', card_mark='onecard', essential_mark='essential')
+@arg_mark(plat_marks=['platform_ascend910b', 'platform_gpu'],
+          level_mark='level0', card_mark='onecard', essential_mark='essential')
 @pytest.mark.parametrize('type1, type2, eps', [(np.float16, np.float32, 1e-3), (np.float32, np.float16, 1e-3),
                                                (np.float16, np.int32, 0), (np.int32, np.float32, 1e-5),
                                                (np.int32, np.float16, 1e-3)])
@@ -37,7 +35,8 @@ def test_cast(type1, type2, eps):
     assert (t.run_check())
 
 
-@arg_mark(plat_marks=['platform_ascend910b'], level_mark='level0', card_mark='onecard', essential_mark='essential')
+@arg_mark(plat_marks=['platform_ascend910b', 'platform_gpu'],
+          level_mark='level0', card_mark='onecard', essential_mark='essential')
 @pytest.mark.parametrize('type1, type2, eps', [("bfloat16", "float32", 1e-2), ("float32", "bfloat16", 1e-2)])
 def test_cast_bf16(type1, type2, eps):
     t = Tester()
@@ -50,7 +49,8 @@ def test_cast_bf16(type1, type2, eps):
     assert (t.run_check())
 
 
-@arg_mark(plat_marks=['platform_ascend910b'], level_mark='level0', card_mark='onecard', essential_mark='essential')
+@arg_mark(plat_marks=['platform_ascend910b', 'platform_gpu'],
+          level_mark='level0', card_mark='onecard', essential_mark='essential')
 @pytest.mark.parametrize('type1, type2, eps', [(np.float16, np.float32, 1e-3), (np.float32, np.float16, 1e-3)])
 def test_cast_binary(type1, type2, eps):
     t = Tester()
@@ -64,7 +64,8 @@ def test_cast_binary(type1, type2, eps):
     assert (t.run_check())
 
 
-@arg_mark(plat_marks=['platform_ascend910b'], level_mark='level0', card_mark='onecard', essential_mark='essential')
+@arg_mark(plat_marks=['platform_ascend910b', 'platform_gpu'],
+          level_mark='level0', card_mark='onecard', essential_mark='essential')
 @pytest.mark.parametrize('type1, type2, eps', [(np.float16, np.float32, 1e-3), (np.float32, np.float16, 1e-3)])
 def test_cast_unary(type1, type2, eps):
     t = Tester()
@@ -76,7 +77,8 @@ def test_cast_unary(type1, type2, eps):
     assert (t.run_check())
 
 
-@arg_mark(plat_marks=['platform_ascend910b'], level_mark='level0', card_mark='onecard', essential_mark='essential')
+@arg_mark(plat_marks=['platform_ascend910b', 'platform_gpu'],
+          level_mark='level0', card_mark='onecard', essential_mark='essential')
 @pytest.mark.parametrize('type1, type2, eps', [(np.float16, np.float32, 1e-3), (np.float32, np.float16, 1e-3)])
 def test_cast_broadcast(type1, type2, eps):
     t = Tester()
@@ -88,7 +90,8 @@ def test_cast_broadcast(type1, type2, eps):
     assert (t.run_check())
 
 
-@arg_mark(plat_marks=['platform_ascend910b'], level_mark='level0', card_mark='onecard', essential_mark='essential')
+@arg_mark(plat_marks=['platform_ascend910b', 'platform_gpu'],
+          level_mark='level0', card_mark='onecard', essential_mark='essential')
 @pytest.mark.parametrize('type', [(np.float32), (np.float16)])
 def test_cast_bool_to_fp(type):
     t = Tester()
@@ -99,7 +102,8 @@ def test_cast_bool_to_fp(type):
     assert (t.run_check())
 
 
-@arg_mark(plat_marks=['platform_ascend910b'], level_mark='level0', card_mark='onecard', essential_mark='essential')
+@arg_mark(plat_marks=['platform_ascend910b', 'platform_gpu'],
+          level_mark='level0', card_mark='onecard', essential_mark='essential')
 @pytest.mark.parametrize('type', [(np.float32), (np.float16)])
 def test_cast_fp_to_bool(type):
     t = Tester()
@@ -110,7 +114,8 @@ def test_cast_fp_to_bool(type):
     assert (t.run_check())
 
 
-@arg_mark(plat_marks=['platform_ascend910b'], level_mark='level0', card_mark='onecard', essential_mark='essential')
+@arg_mark(plat_marks=['platform_ascend910b', 'platform_gpu'],
+          level_mark='level0', card_mark='onecard', essential_mark='essential')
 def test_cast_multi():
     t = Tester()
     a = np.random.rand(32, 32).astype(np.float16)
@@ -122,7 +127,8 @@ def test_cast_multi():
     assert (t.run_check())
 
 
-@arg_mark(plat_marks=['platform_ascend910b'], level_mark='level0', card_mark='onecard', essential_mark='essential')
+@arg_mark(plat_marks=['platform_ascend910b', 'platform_gpu'],
+          level_mark='level0', card_mark='onecard', essential_mark='essential')
 def test_cast_block1_align():
     np.random.seed(1)
     t = Tester()
@@ -134,7 +140,8 @@ def test_cast_block1_align():
     assert (t.run_check())
 
 
-@arg_mark(plat_marks=['platform_ascend910b'], level_mark='level0', card_mark='onecard', essential_mark='essential')
+@arg_mark(plat_marks=['platform_ascend910b', 'platform_gpu'],
+          level_mark='level0', card_mark='onecard', essential_mark='essential')
 def test_cast_bool_select():
     t = Tester()
     a = np.array([0.23, -0, 0.6, -1.2]).astype(np.float32)
@@ -149,7 +156,8 @@ def test_cast_bool_select():
     assert (t.run_check())
 
 
-@arg_mark(plat_marks=['platform_ascend910b'], level_mark='level0', card_mark='onecard', essential_mark='essential')
+@arg_mark(plat_marks=['platform_ascend910b', 'platform_gpu'],
+          level_mark='level0', card_mark='onecard', essential_mark='essential')
 @pytest.mark.parametrize('type', [(np.float32), (np.float16)])
 def test_cast_fp_to_bool_fp(type):
     t = Tester()

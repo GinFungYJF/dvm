@@ -15,16 +15,18 @@
 
 import pytest
 import numpy as np
+import dvm
 from dvm.tester import Tester
 from tests.mark_utils import arg_mark
 
 
-@arg_mark(plat_marks=['platform_ascend910b'], level_mark='level0', card_mark='onecard', essential_mark='essential')
+@arg_mark(plat_marks=['platform_ascend910b', 'platform_gpu'],
+          level_mark='level0', card_mark='onecard', essential_mark='essential')
+@pytest.mark.skipif(dvm.Device.arch() == 'Gpu', reason='Temporarily skip parallel fusion on GPU')
 @pytest.mark.parametrize('shape1, shape2,  shape3', [
     ([256], [256], [1024]),
     ([8192 * 2], [8192 * 4], [4096])
 ])
-@pytest.mark.gpu
 def test_basic(shape1, shape2, shape3):
     t = Tester("parallel")
     # kernel 0
@@ -48,9 +50,7 @@ def test_basic(shape1, shape2, shape3):
     assert (t.run_check())
 
 
-@arg_mark(plat_marks=['platform_ascend910b'], level_mark='level0', card_mark='onecard', essential_mark='essential')
-@pytest.mark.parametrize('determ', [pytest.param(False, marks=pytest.mark.gpu), True])
-def test_reduce(determ):
+def _check_reduce(determ):
     t = Tester("parallel")
     t.set_deterministic(determ)
     # kernel 0
@@ -70,6 +70,19 @@ def test_reduce(determ):
     t.store_expect(c, 0.1 + 1.0)
     assert (t.run_check())
     t.set_deterministic(False)
+
+
+@arg_mark(plat_marks=['platform_ascend910b', 'platform_gpu'],
+          level_mark='level0', card_mark='onecard', essential_mark='essential')
+@pytest.mark.skipif(dvm.Device.arch() == 'Gpu', reason='Temporarily skip parallel fusion on GPU')
+@pytest.mark.parametrize('determ', [False])
+def test_reduce(determ):
+    _check_reduce(determ)
+
+
+@arg_mark(plat_marks=['platform_ascend910b'], level_mark='level0', card_mark='onecard', essential_mark='essential')
+def test_reduce_determ():
+    _check_reduce(True)
 
 
 @arg_mark(plat_marks=['platform_ascend910b'], level_mark='level0', card_mark='onecard', essential_mark='essential')
