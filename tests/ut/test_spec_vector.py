@@ -485,3 +485,44 @@ def test_spec_fall_broker_diamond_repeat_run():
     assert t.run_check()
     assert t.run_check()
 
+
+@arg_mark(plat_marks=['platform_ascend910b'], level_mark='level0', card_mark='onecard', essential_mark='essential')
+@pytest.mark.parametrize('det', [True, False])
+def test_spec_sum_store_outer_broadcast(det):
+    a = np.ones((1, 4, 256), dtype=np.float32)
+    expect_s = a.sum(axis=2, keepdims=True)
+    expect_b = np.broadcast_to(expect_s, (16, 4, 256))
+    t = Tester("vector:spec", use_pass_opt=True)
+    t.set_deterministic(det)
+    x = t.load(a)
+    s = t.sum(x, [2], True)
+    t.spec_next()
+    b = t.broadcast(s, [16, 4, 256])
+    t.store_expect(s, expect_s, eps=1e-4)
+    t.store_expect(b, expect_b, eps=1e-4)
+    assert t.run_check()
+    t.set_deterministic(False)
+
+
+@arg_mark(plat_marks=['platform_ascend910b'], level_mark='level0', card_mark='onecard', essential_mark='essential')
+def test_dyn_spec_determ_sum_switch():
+    t = Tester("vector:spec,dyn", use_pass_opt=True)
+    t.set_deterministic(True)
+    x = t.load([-1, -1], "float16")
+    c = t.cast(x, "float32")
+    p = t.mul(c, c)
+    s = t.sum(p, [1], True)
+    t.spec_next()
+    m = t.mul(s, 0.5)
+    st_c = t.store(c)
+    st_m = t.store(m)
+    for n in [12288, 40960, 12288]:
+        a = np.random.normal(0, 0.5, (2, n)).astype(np.float16)
+        a_f32 = a.astype(np.float32)
+        t.input(x, a)
+        t.run()
+        assert t.check(st_c, a_f32, 1e-4)
+        assert t.check(st_m, (a_f32 * a_f32).sum(axis=1, keepdims=True) * 0.5, 2e-1)
+    t.set_deterministic(False)
+
+

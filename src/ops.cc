@@ -1545,7 +1545,7 @@ void NDStore::Shard(const ShardParam &sp) {
 
 uint64_t NDStore::Emit(VectorKernel &k) {
   if (stride_) {
-    if (auto red_op = GetStoreReduceOp(lhs_); red_op != nullptr && !red_op->RoundTile().empty()) {
+    if (auto red_op = GetStoreReduceOp(lhs_); red_op != nullptr && red_op->CumEnabled() && !red_op->RoundTile().empty()) {
       return EmitAtomicView(k, red_op);
     }
     return EmitView(k, insn_);
@@ -1596,8 +1596,8 @@ uint64_t NDStore::Emit(VectorKernel &k) {
       addr_.Update(insn_ + vStoreRS::RELOC_OFFSET);
       return vStoreRS::Encode(insn_, V_STORE_RS, op, rounds);
     }
-    if (auto red_op = GetStoreReduceOp(lhs_); red_op != nullptr) {
-      if (red_op->visit_ != nullptr) {
+    if (auto red_op = GetStoreReduceOp(lhs_); red_op != nullptr && red_op->CumEnabled()) {
+      if (red_op->IsDetermSum()) {
         ASSERT(tail_size == 0);
         vStoreCond op;
         op.xn = lhs_->xbuf_;
@@ -3127,7 +3127,7 @@ void ReduceOp::TileCollect(NDObject *op, TileInfo &info) {
     if (range_num > 1) {
       info.code_reserve += sizeof(uint64_t) * 3 * range_num;
     }
-    if (self->ws_num_ == 2) {
+    if (self->IsDetermSum()) {
       info.code_reserve += RedVisitCoder::BCODE_MAX + vReduceJoin::CODE_SIZE * sizeof(uint64_t);
       if (info.event_reserve < 2) {
         info.event_reserve = 2;

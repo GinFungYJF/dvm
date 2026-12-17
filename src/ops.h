@@ -1370,12 +1370,10 @@ class ReduceOp : public FlexOp {
   const DimArray &RoundTile() const { return round_tile_; }
   const IntArrayRef *DimRef() const { return dims_ref_; }
 
-  void SetCum() {
-    if (!g_system.deterministic_) SetWs(1, true);
-  }
-  void UnsetCum() {
-    if (!g_system.deterministic_) UnsetWs();
-  }
+  bool IsDetermSum() const { return visit_ != nullptr; }
+  bool CumEnabled() const { return ws_num_ > 0; }
+  void SetCum() { SetWs(IsDetermSum() ? 2 : 1, true); }
+  void UnsetCum() { UnsetWs(); }
   void DimAffine() {
     ndd_.dims = lhs_->nd_.dims();
     if (int64_t in_size = lhs_->shape_ref_->size; in_size > 0) {
