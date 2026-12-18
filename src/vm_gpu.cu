@@ -21,6 +21,7 @@
 
 #include <cuda_runtime.h>
 #include <cuda_fp16.h>
+#include <cuda_bf16.h>
 
 #define _VM_KERNEL_ 1
 #include "isa.h"
@@ -199,11 +200,193 @@ struct BoolTag {
   __device__ __forceinline__ static void set(S *p, uint32_t i, uint8_t v) { p[i] = v; }
 };
 
-// Binary functors.  F16/BF16 tags expose float to the functor.
+struct Bf16x2 {
+  uint32_t bits;
+};
+
+template <typename T>
+struct Is16BitTag {
+  static constexpr bool value = false;
+};
+template <>
+struct Is16BitTag<F16Tag> {
+  static constexpr bool value = true;
+};
+template <>
+struct Is16BitTag<BF16Tag> {
+  static constexpr bool value = true;
+};
+
+template <typename A, typename B>
+struct SameType {
+  static constexpr bool value = false;
+};
+template <typename A>
+struct SameType<A, A> {
+  static constexpr bool value = true;
+};
+
+__device__ __forceinline__ uint32_t Half2Bits(__half2 v) {
+  union {
+    __half2 h;
+    uint32_t u;
+  } c;
+  c.h = v;
+  return c.u;
+}
+
+__device__ __forceinline__ __half2 Half2FromBits(uint32_t u) {
+  union {
+    __half2 h;
+    uint32_t u;
+  } c;
+  c.u = u;
+  return c.h;
+}
+
+#if defined(__CUDA_ARCH__) && __CUDA_ARCH__ >= 800
+__device__ __forceinline__ __nv_bfloat162 Bf16x2ToNative(Bf16x2 v) {
+  __nv_bfloat162_raw raw;
+  raw.x = static_cast<unsigned short>(v.bits & 0xffffu);
+  raw.y = static_cast<unsigned short>(v.bits >> 16);
+  return __nv_bfloat162(raw);
+}
+
+__device__ __forceinline__ Bf16x2 Bf16x2FromNative(__nv_bfloat162 v) {
+  __nv_bfloat162_raw raw = static_cast<__nv_bfloat162_raw>(v);
+  return Bf16x2{static_cast<uint32_t>(raw.x) | (static_cast<uint32_t>(raw.y) << 16)};
+}
+
+__device__ __forceinline__ bool Bf16Compare(__nv_bfloat16 a, __nv_bfloat16 b, int type) {
+  switch (type) {
+    case V_CMP_EQ:
+      return __heq(a, b);
+    case V_CMP_NE:
+      return __hneu(a, b);
+    case V_CMP_GT:
+      return __hgt(a, b);
+    case V_CMP_GE:
+      return __hge(a, b);
+    case V_CMP_LT:
+      return __hlt(a, b);
+    case V_CMP_LE:
+      return __hle(a, b);
+    default:
+      return false;
+  }
+}
+#endif
+
+__device__ __forceinline__ float2 PackedToFloat2(__half2 v) { return __half22float2(v); }
+__device__ __forceinline__ float2 PackedToFloat2(Bf16x2 v) {
+  return make_float2(BF16ToF32(static_cast<uint16_t>(v.bits)),
+                     BF16ToF32(static_cast<uint16_t>(v.bits >> 16)));
+}
+__device__ __forceinline__ __half2 PackedFromFloat2(float x, float y) { return __floats2half2_rn(x, y); }
+__device__ __forceinline__ Bf16x2 PackedFromFloat2Bf16(float x, float y) {
+  uint32_t lo = static_cast<uint32_t>(F32ToBF16(x));
+  uint32_t hi = static_cast<uint32_t>(F32ToBF16(y));
+  return Bf16x2{lo | (hi << 16)};
+}
+
+template <typename Pack>
+struct PackedSplat;
+template <>
+struct PackedSplat<__half2> {
+  __device__ __forceinline__ static __half2 apply(float scalar) {
+    return __half2half2(__float2half_rn(scalar));
+  }
+};
+template <>
+struct PackedSplat<Bf16x2> {
+  __device__ __forceinline__ static Bf16x2 apply(float scalar) {
+    uint32_t bits = static_cast<uint32_t>(F32ToBF16(scalar));
+    return Bf16x2{bits | (bits << 16)};
+  }
+};
+
+template <typename Tag>
+struct PackedTraits;
+
+template <>
+struct PackedTraits<F16Tag> {
+  using Pack = __half2;
+  static constexpr uint32_t kTrueLane = 0x3c00u;
+  __device__ __forceinline__ static Pack load(const uint16_t *p, uint32_t i) {
+    return *reinterpret_cast<const __half2 *>(p + 2 * i);
+  }
+  __device__ __forceinline__ static void store(uint16_t *p, uint32_t i, Pack v) {
+    *reinterpret_cast<__half2 *>(p + 2 * i) = v;
+  }
+  __device__ __forceinline__ static uint32_t load_bits(const uint16_t *p, uint32_t i) {
+    return *reinterpret_cast<const uint32_t *>(p + 2 * i);
+  }
+  __device__ __forceinline__ static void store_bits(uint16_t *p, uint32_t i, uint32_t bits) {
+    *reinterpret_cast<uint32_t *>(p + 2 * i) = bits;
+  }
+  __device__ __forceinline__ static Pack splat(float scalar) { return PackedSplat<Pack>::apply(scalar); }
+  __device__ __forceinline__ static float2 to_float2(Pack v) { return PackedToFloat2(v); }
+};
+
+template <>
+struct PackedTraits<BF16Tag> {
+  using Pack = Bf16x2;
+  static constexpr uint32_t kTrueLane = 0x3f80u;
+  __device__ __forceinline__ static Pack load(const uint16_t *p, uint32_t i) {
+    return Bf16x2{*reinterpret_cast<const uint32_t *>(p + 2 * i)};
+  }
+  __device__ __forceinline__ static void store(uint16_t *p, uint32_t i, Pack v) {
+    *reinterpret_cast<uint32_t *>(p + 2 * i) = v.bits;
+  }
+  __device__ __forceinline__ static uint32_t load_bits(const uint16_t *p, uint32_t i) {
+    return *reinterpret_cast<const uint32_t *>(p + 2 * i);
+  }
+  __device__ __forceinline__ static void store_bits(uint16_t *p, uint32_t i, uint32_t bits) {
+    *reinterpret_cast<uint32_t *>(p + 2 * i) = bits;
+  }
+  __device__ __forceinline__ static Pack splat(float scalar) { return PackedSplat<Pack>::apply(scalar); }
+  __device__ __forceinline__ static float2 to_float2(Pack v) { return PackedToFloat2(v); }
+};
+
+__device__ __forceinline__ uint16_t AbsLaneF16(uint16_t v) {
+  uint16_t a = static_cast<uint16_t>(v & 0x7fffu);
+  if ((a & 0x7c00u) == 0x7c00u && (a & 0x03ffu) != 0) {
+    return 0x7fffu;
+  }
+  return a;
+}
+
+__device__ __forceinline__ uint16_t AbsLaneBF16(uint16_t v) {
+  uint16_t a = static_cast<uint16_t>(v & 0x7fffu);
+  if ((a & 0x7f80u) == 0x7f80u && (a & 0x007fu) != 0) {
+    return 0x7fc0u;
+  }
+  return a;
+}
+
+__device__ __forceinline__ uint32_t IsFiniteLaneF16(uint32_t lane) {
+  return (lane & 0x7c00u) != 0x7c00u ? 0x3c00u : 0u;
+}
+
+__device__ __forceinline__ uint32_t IsFiniteLaneBF16(uint32_t lane) {
+  return (lane & 0x7f80u) != 0x7f80u ? 0x3f80u : 0u;
+}
+
+// Binary functors.  F16/BF16 tags expose float to the scalar functor and
+// packed overloads for the 16-bit pair path.
 struct AddOp {
   template <typename T>
   __device__ __forceinline__ T operator()(T a, T b) const {
     return a + b;
+  }
+  __device__ __forceinline__ __half2 operator()(__half2 a, __half2 b) const { return __hadd2(a, b); }
+  __device__ __forceinline__ Bf16x2 operator()(Bf16x2 a, Bf16x2 b) const {
+#if defined(__CUDA_ARCH__) && __CUDA_ARCH__ >= 800
+    return Bf16x2FromNative(__hadd2(Bf16x2ToNative(a), Bf16x2ToNative(b)));
+#else
+    float2 x = PackedToFloat2(a), y = PackedToFloat2(b);
+    return PackedFromFloat2Bf16(x.x + y.x, x.y + y.y);
+#endif
   }
 };
 struct SubOp {
@@ -211,11 +394,29 @@ struct SubOp {
   __device__ __forceinline__ T operator()(T a, T b) const {
     return a - b;
   }
+  __device__ __forceinline__ __half2 operator()(__half2 a, __half2 b) const { return __hsub2(a, b); }
+  __device__ __forceinline__ Bf16x2 operator()(Bf16x2 a, Bf16x2 b) const {
+#if defined(__CUDA_ARCH__) && __CUDA_ARCH__ >= 800
+    return Bf16x2FromNative(__hsub2(Bf16x2ToNative(a), Bf16x2ToNative(b)));
+#else
+    float2 x = PackedToFloat2(a), y = PackedToFloat2(b);
+    return PackedFromFloat2Bf16(x.x - y.x, x.y - y.y);
+#endif
+  }
 };
 struct MulOp {
   template <typename T>
   __device__ __forceinline__ T operator()(T a, T b) const {
     return a * b;
+  }
+  __device__ __forceinline__ __half2 operator()(__half2 a, __half2 b) const { return __hmul2(a, b); }
+  __device__ __forceinline__ Bf16x2 operator()(Bf16x2 a, Bf16x2 b) const {
+#if defined(__CUDA_ARCH__) && __CUDA_ARCH__ >= 800
+    return Bf16x2FromNative(__hmul2(Bf16x2ToNative(a), Bf16x2ToNative(b)));
+#else
+    float2 x = PackedToFloat2(a), y = PackedToFloat2(b);
+    return PackedFromFloat2Bf16(x.x * y.x, x.y * y.y);
+#endif
   }
 };
 struct DivOp {
@@ -223,11 +424,31 @@ struct DivOp {
   __device__ __forceinline__ T operator()(T a, T b) const {
     return a / b;
   }
+  __device__ __forceinline__ __half2 operator()(__half2 a, __half2 b) const {
+    float2 x = PackedToFloat2(a), y = PackedToFloat2(b);
+    return PackedFromFloat2(x.x / y.x, x.y / y.y);
+  }
+  __device__ __forceinline__ Bf16x2 operator()(Bf16x2 a, Bf16x2 b) const {
+#if defined(__CUDA_ARCH__) && __CUDA_ARCH__ >= 800
+    return Bf16x2FromNative(__h2div(Bf16x2ToNative(a), Bf16x2ToNative(b)));
+#else
+    float2 x = PackedToFloat2(a), y = PackedToFloat2(b);
+    return PackedFromFloat2Bf16(x.x / y.x, x.y / y.y);
+#endif
+  }
 };
 struct MinOp {
   template <typename T>
   __device__ __forceinline__ T operator()(T a, T b) const {
     return a < b ? a : b;
+  }
+  __device__ __forceinline__ __half2 operator()(__half2 a, __half2 b) const {
+    float2 x = PackedToFloat2(a), y = PackedToFloat2(b);
+    return PackedFromFloat2(x.x < y.x ? x.x : y.x, x.y < y.y ? x.y : y.y);
+  }
+  __device__ __forceinline__ Bf16x2 operator()(Bf16x2 a, Bf16x2 b) const {
+    float2 x = PackedToFloat2(a), y = PackedToFloat2(b);
+    return PackedFromFloat2Bf16(x.x < y.x ? x.x : y.x, x.y < y.y ? x.y : y.y);
   }
 };
 struct MaxOp {
@@ -235,11 +456,31 @@ struct MaxOp {
   __device__ __forceinline__ T operator()(T a, T b) const {
     return a > b ? a : b;
   }
+  __device__ __forceinline__ __half2 operator()(__half2 a, __half2 b) const {
+    float2 x = PackedToFloat2(a), y = PackedToFloat2(b);
+    return PackedFromFloat2(x.x > y.x ? x.x : y.x, x.y > y.y ? x.y : y.y);
+  }
+  __device__ __forceinline__ Bf16x2 operator()(Bf16x2 a, Bf16x2 b) const {
+    float2 x = PackedToFloat2(a), y = PackedToFloat2(b);
+    return PackedFromFloat2Bf16(x.x > y.x ? x.x : y.x, x.y > y.y ? x.y : y.y);
+  }
 };
 struct DivLeftOp {
   template <typename T>
   __device__ __forceinline__ T operator()(T a, T b) const {
     return b / a;
+  }
+  __device__ __forceinline__ __half2 operator()(__half2 a, __half2 b) const {
+    float2 x = PackedToFloat2(a), y = PackedToFloat2(b);
+    return PackedFromFloat2(y.x / x.x, y.y / x.y);
+  }
+  __device__ __forceinline__ Bf16x2 operator()(Bf16x2 a, Bf16x2 b) const {
+#if defined(__CUDA_ARCH__) && __CUDA_ARCH__ >= 800
+    return Bf16x2FromNative(__h2div(Bf16x2ToNative(b), Bf16x2ToNative(a)));
+#else
+    float2 x = PackedToFloat2(a), y = PackedToFloat2(b);
+    return PackedFromFloat2Bf16(y.x / x.x, y.y / x.y);
+#endif
   }
 };
 struct AndOp {
@@ -260,9 +501,29 @@ struct PowOp {
 
 struct SqrtOp {
   __device__ __forceinline__ float operator()(float a) const { return sqrtf(a); }
+  __device__ __forceinline__ __half2 operator()(__half2 a) const { return h2sqrt(a); }
+  __device__ __forceinline__ Bf16x2 operator()(Bf16x2 a) const {
+#if defined(__CUDA_ARCH__) && __CUDA_ARCH__ >= 800
+    return Bf16x2FromNative(h2sqrt(Bf16x2ToNative(a)));
+#else
+    float2 f = PackedToFloat2(a);
+    return PackedFromFloat2Bf16(sqrtf(f.x), sqrtf(f.y));
+#endif
+  }
 };
 struct AbsFOp {
   __device__ __forceinline__ float operator()(float a) const { return fabsf(a); }
+  __device__ __forceinline__ __half2 operator()(__half2 a) const {
+    uint32_t bits = Half2Bits(a);
+    uint32_t lo = AbsLaneF16(static_cast<uint16_t>(bits));
+    uint32_t hi = AbsLaneF16(static_cast<uint16_t>(bits >> 16));
+    return Half2FromBits(lo | (hi << 16));
+  }
+  __device__ __forceinline__ Bf16x2 operator()(Bf16x2 a) const {
+    uint32_t lo = AbsLaneBF16(static_cast<uint16_t>(a.bits));
+    uint32_t hi = AbsLaneBF16(static_cast<uint16_t>(a.bits >> 16));
+    return Bf16x2{lo | (hi << 16)};
+  }
 };
 struct AbsIOp {
   __device__ __forceinline__ int32_t operator()(int32_t a) const {
@@ -271,30 +532,107 @@ struct AbsIOp {
 };
 struct LogOp {
   __device__ __forceinline__ float operator()(float a) const { return logf(a); }
+  __device__ __forceinline__ __half2 operator()(__half2 a) const { return h2log(a); }
+  __device__ __forceinline__ Bf16x2 operator()(Bf16x2 a) const {
+#if defined(__CUDA_ARCH__) && __CUDA_ARCH__ >= 800
+    return Bf16x2FromNative(h2log(Bf16x2ToNative(a)));
+#else
+    float2 f = PackedToFloat2(a);
+    return PackedFromFloat2Bf16(logf(f.x), logf(f.y));
+#endif
+  }
 };
 struct ExpOp {
   __device__ __forceinline__ float operator()(float a) const { return expf(a); }
+  __device__ __forceinline__ __half2 operator()(__half2 a) const { return h2exp(a); }
+  __device__ __forceinline__ Bf16x2 operator()(Bf16x2 a) const {
+#if defined(__CUDA_ARCH__) && __CUDA_ARCH__ >= 800
+    return Bf16x2FromNative(h2exp(Bf16x2ToNative(a)));
+#else
+    float2 f = PackedToFloat2(a);
+    return PackedFromFloat2Bf16(expf(f.x), expf(f.y));
+#endif
+  }
 };
 struct TanhOp {
   __device__ __forceinline__ float operator()(float a) const { return tanhf(a); }
+  __device__ __forceinline__ __half2 operator()(__half2 a) const {
+    float2 f = PackedToFloat2(a);
+    return PackedFromFloat2(tanhf(f.x), tanhf(f.y));
+  }
+  __device__ __forceinline__ Bf16x2 operator()(Bf16x2 a) const {
+    float2 f = PackedToFloat2(a);
+    return PackedFromFloat2Bf16(tanhf(f.x), tanhf(f.y));
+  }
 };
 struct SigmoidOp {
   __device__ __forceinline__ float operator()(float a) const { return 1.0f / (1.0f + expf(-a)); }
+  __device__ __forceinline__ __half2 operator()(__half2 a) const {
+    float2 f = PackedToFloat2(a);
+    return PackedFromFloat2(1.0f / (1.0f + expf(-f.x)), 1.0f / (1.0f + expf(-f.y)));
+  }
+  __device__ __forceinline__ Bf16x2 operator()(Bf16x2 a) const {
+    float2 f = PackedToFloat2(a);
+    return PackedFromFloat2Bf16(1.0f / (1.0f + expf(-f.x)), 1.0f / (1.0f + expf(-f.y)));
+  }
 };
 struct RoundOp {
   __device__ __forceinline__ float operator()(float a) const { return nearbyintf(a); }
+  __device__ __forceinline__ __half2 operator()(__half2 a) const {
+    float2 f = PackedToFloat2(a);
+    return PackedFromFloat2(nearbyintf(f.x), nearbyintf(f.y));
+  }
+  __device__ __forceinline__ Bf16x2 operator()(Bf16x2 a) const {
+    float2 f = PackedToFloat2(a);
+    return PackedFromFloat2Bf16(nearbyintf(f.x), nearbyintf(f.y));
+  }
 };
 struct FloorOp {
   __device__ __forceinline__ float operator()(float a) const { return floorf(a); }
+  __device__ __forceinline__ __half2 operator()(__half2 a) const {
+    float2 f = PackedToFloat2(a);
+    return PackedFromFloat2(floorf(f.x), floorf(f.y));
+  }
+  __device__ __forceinline__ Bf16x2 operator()(Bf16x2 a) const {
+    float2 f = PackedToFloat2(a);
+    return PackedFromFloat2Bf16(floorf(f.x), floorf(f.y));
+  }
 };
 struct CeilOp {
   __device__ __forceinline__ float operator()(float a) const { return ceilf(a); }
+  __device__ __forceinline__ __half2 operator()(__half2 a) const {
+    float2 f = PackedToFloat2(a);
+    return PackedFromFloat2(ceilf(f.x), ceilf(f.y));
+  }
+  __device__ __forceinline__ Bf16x2 operator()(Bf16x2 a) const {
+    float2 f = PackedToFloat2(a);
+    return PackedFromFloat2Bf16(ceilf(f.x), ceilf(f.y));
+  }
 };
 struct TruncOp {
   __device__ __forceinline__ float operator()(float a) const { return truncf(a); }
+  __device__ __forceinline__ __half2 operator()(__half2 a) const {
+    float2 f = PackedToFloat2(a);
+    return PackedFromFloat2(truncf(f.x), truncf(f.y));
+  }
+  __device__ __forceinline__ Bf16x2 operator()(Bf16x2 a) const {
+    float2 f = PackedToFloat2(a);
+    return PackedFromFloat2Bf16(truncf(f.x), truncf(f.y));
+  }
 };
 struct IsFiniteOp {
   __device__ __forceinline__ float operator()(float a) const { return isfinite(a) ? 1.0f : 0.0f; }
+  __device__ __forceinline__ __half2 operator()(__half2 a) const {
+    uint32_t bits = Half2Bits(a);
+    uint32_t lo = IsFiniteLaneF16(bits & 0xffffu);
+    uint32_t hi = IsFiniteLaneF16((bits >> 16) & 0xffffu);
+    return Half2FromBits(lo | (hi << 16));
+  }
+  __device__ __forceinline__ Bf16x2 operator()(Bf16x2 a) const {
+    uint32_t lo = IsFiniteLaneBF16(a.bits & 0xffffu);
+    uint32_t hi = IsFiniteLaneBF16((a.bits >> 16) & 0xffffu);
+    return Bf16x2{lo | (hi << 16)};
+  }
 };
 struct NotBoolOp {
   __device__ __forceinline__ uint8_t operator()(uint8_t a) const { return a == 0 ? 1 : 0; }
@@ -359,6 +697,25 @@ __device__ __forceinline__ bool CompareValue(T a, T b, int type) {
   }
 }
 
+__device__ __forceinline__ bool HalfCompare(__half a, __half b, int type) {
+  switch (type) {
+    case V_CMP_EQ:
+      return __heq(a, b);
+    case V_CMP_NE:
+      return __hneu(a, b);
+    case V_CMP_GT:
+      return __hgt(a, b);
+    case V_CMP_GE:
+      return __hge(a, b);
+    case V_CMP_LT:
+      return __hlt(a, b);
+    case V_CMP_LE:
+      return __hle(a, b);
+    default:
+      return false;
+  }
+}
+
 __device__ __forceinline__ void FmaOp(VmCtx &ctx, const vFma &op) {
   float *dst = UBPtr<float>(ctx, NarrowU32(op.xd));
   const float *lhs = UBCPtr<float>(ctx, NarrowU32(op.xn));
@@ -386,6 +743,15 @@ __device__ __forceinline__ void BinaryOp(VmCtx &ctx, uint32_t xd, uint32_t xn, u
   S *d = UBPtr<S>(ctx, xd);
   const S *n = UBCPtr<S>(ctx, xn);
   const S *m = UBCPtr<S>(ctx, xm);
+  if constexpr (Is16BitTag<Tag>::value) {
+    const uint32_t pairs = count >> 1;
+    ParallelFor(pairs, [&](uint32_t i) {
+      auto a = PackedTraits<Tag>::load(n, i);
+      auto b = PackedTraits<Tag>::load(m, i);
+      PackedTraits<Tag>::store(d, i, f(a, b));
+    });
+    return;
+  }
   ParallelFor(count, [&](uint32_t i) { Tag::set(d, i, f(Tag::get(n, i), Tag::get(m, i))); });
 }
 
@@ -395,6 +761,16 @@ __device__ __forceinline__ void BinarySOp(VmCtx &ctx, uint32_t xd, uint32_t xn, 
   using S = typename Tag::S;
   S *d = UBPtr<S>(ctx, xd);
   const S *n = UBCPtr<S>(ctx, xn);
+  if constexpr (Is16BitTag<Tag>::value) {
+    using Pack = typename PackedTraits<Tag>::Pack;
+    const Pack packed_scalar = PackedTraits<Tag>::splat(scalar);
+    const uint32_t pairs = count >> 1;
+    ParallelFor(pairs, [&](uint32_t i) {
+      Pack a = PackedTraits<Tag>::load(n, i);
+      PackedTraits<Tag>::store(d, i, f(a, packed_scalar));
+    });
+    return;
+  }
   ParallelFor(count, [&](uint32_t i) { Tag::set(d, i, f(Tag::get(n, i), scalar)); });
 }
 
@@ -403,15 +779,51 @@ __device__ __forceinline__ void UnaryOp(VmCtx &ctx, uint32_t xd, uint32_t xn, ui
   using S = typename Tag::S;
   S *d = UBPtr<S>(ctx, xd);
   const S *n = UBCPtr<S>(ctx, xn);
+  if constexpr (Is16BitTag<Tag>::value) {
+    const uint32_t pairs = count >> 1;
+    ParallelFor(pairs, [&](uint32_t i) {
+      auto a = PackedTraits<Tag>::load(n, i);
+      PackedTraits<Tag>::store(d, i, f(a));
+    });
+    return;
+  }
   ParallelFor(count, [&](uint32_t i) { Tag::set(d, i, f(Tag::get(n, i))); });
 }
 
 template <typename Tag>
-__device__ __forceinline__ void CmpOp(VmCtx &ctx, uint32_t xd, uint32_t xn, uint32_t xm, uint32_t count, int type) {
+__device__ __forceinline__ void CmpOp(VmCtx& ctx, uint32_t xd, uint32_t xn, uint32_t xm, uint32_t count, int type) {
   using S = typename Tag::S;
   S *d = UBPtr<S>(ctx, xd);
   const S *n = UBCPtr<S>(ctx, xn);
   const S *m = UBCPtr<S>(ctx, xm);
+  if constexpr (Is16BitTag<Tag>::value) {
+    const uint32_t pairs = count >> 1;
+    constexpr uint32_t kTrue = PackedTraits<Tag>::kTrueLane;
+    ParallelFor(pairs, [&](uint32_t i) {
+      uint32_t lo;
+      uint32_t hi;
+      if constexpr (SameType<Tag, F16Tag>::value) {
+        __half2 a = PackedTraits<Tag>::load(n, i);
+        __half2 b = PackedTraits<Tag>::load(m, i);
+        lo = HalfCompare(__low2half(a), __low2half(b), type) ? kTrue : 0u;
+        hi = HalfCompare(__high2half(a), __high2half(b), type) ? kTrue : 0u;
+      } else {
+#if defined(__CUDA_ARCH__) && __CUDA_ARCH__ >= 800
+        __nv_bfloat162 a = Bf16x2ToNative(PackedTraits<Tag>::load(n, i));
+        __nv_bfloat162 b = Bf16x2ToNative(PackedTraits<Tag>::load(m, i));
+        lo = Bf16Compare(__low2bfloat16(a), __low2bfloat16(b), type) ? kTrue : 0u;
+        hi = Bf16Compare(__high2bfloat16(a), __high2bfloat16(b), type) ? kTrue : 0u;
+#else
+        float2 a = PackedTraits<Tag>::to_float2(PackedTraits<Tag>::load(n, i));
+        float2 b = PackedTraits<Tag>::to_float2(PackedTraits<Tag>::load(m, i));
+        lo = CompareValue(a.x, b.x, type) ? kTrue : 0u;
+        hi = CompareValue(a.y, b.y, type) ? kTrue : 0u;
+#endif
+      }
+      PackedTraits<Tag>::store_bits(d, i, lo | (hi << 16));
+    });
+    return;
+  }
   ParallelFor(count, [&](uint32_t i) {
     bool r = CompareValue(Tag::get(n, i), Tag::get(m, i), type);
     Tag::set(d, i, r ? 1 : 0);
@@ -419,11 +831,38 @@ __device__ __forceinline__ void CmpOp(VmCtx &ctx, uint32_t xd, uint32_t xn, uint
 }
 
 template <typename Tag>
-__device__ __forceinline__ void CmpSOp(VmCtx &ctx, uint32_t xd, uint32_t xn, uint32_t count,
+__device__ __forceinline__ void CmpSOp(VmCtx& ctx, uint32_t xd, uint32_t xn, uint32_t count,
                                        typename Tag::scalar_t scalar, int type) {
   using S = typename Tag::S;
   S *d = UBPtr<S>(ctx, xd);
   const S *n = UBCPtr<S>(ctx, xn);
+  if constexpr (Is16BitTag<Tag>::value) {
+    const uint32_t pairs = count >> 1;
+    constexpr uint32_t kTrue = PackedTraits<Tag>::kTrueLane;
+    ParallelFor(pairs, [&](uint32_t i) {
+      uint32_t lo;
+      uint32_t hi;
+      if constexpr (SameType<Tag, F16Tag>::value) {
+        __half2 a = PackedTraits<Tag>::load(n, i);
+        __half b = __float2half_rn(scalar);
+        lo = HalfCompare(__low2half(a), b, type) ? kTrue : 0u;
+        hi = HalfCompare(__high2half(a), b, type) ? kTrue : 0u;
+      } else {
+#if defined(__CUDA_ARCH__) && __CUDA_ARCH__ >= 800
+        __nv_bfloat162 a = Bf16x2ToNative(PackedTraits<Tag>::load(n, i));
+        __nv_bfloat16 b = __float2bfloat16_rn(scalar);
+        lo = Bf16Compare(__low2bfloat16(a), b, type) ? kTrue : 0u;
+        hi = Bf16Compare(__high2bfloat16(a), b, type) ? kTrue : 0u;
+#else
+        float2 a = PackedTraits<Tag>::to_float2(PackedTraits<Tag>::load(n, i));
+        lo = CompareValue(a.x, scalar, type) ? kTrue : 0u;
+        hi = CompareValue(a.y, scalar, type) ? kTrue : 0u;
+#endif
+      }
+      PackedTraits<Tag>::store_bits(d, i, lo | (hi << 16));
+    });
+    return;
+  }
   ParallelFor(count, [&](uint32_t i) {
     bool r = CompareValue(Tag::get(n, i), scalar, type);
     Tag::set(d, i, r ? 1 : 0);
@@ -431,24 +870,76 @@ __device__ __forceinline__ void CmpSOp(VmCtx &ctx, uint32_t xd, uint32_t xn, uin
 }
 
 template <typename Tag>
-__device__ __forceinline__ void SelectOp(VmCtx &ctx, uint32_t xd, uint32_t xn, uint32_t xm, uint32_t cond,
+__device__ __forceinline__ void SelectOp(VmCtx& ctx, uint32_t xd, uint32_t xn, uint32_t xm, uint32_t cond,
                                          uint32_t count) {
   using S = typename Tag::S;
   S *d = UBPtr<S>(ctx, xd);
   const S *n = UBCPtr<S>(ctx, xn);
   const S *m = UBCPtr<S>(ctx, xm);
   const S *c = UBCPtr<S>(ctx, cond);
+  if constexpr (Is16BitTag<Tag>::value) {
+    const uint32_t pairs = count >> 1;
+    ParallelFor(pairs, [&](uint32_t i) {
+      uint32_t cb = PackedTraits<Tag>::load_bits(c, i);
+      uint32_t nb = PackedTraits<Tag>::load_bits(n, i);
+      uint32_t mb = PackedTraits<Tag>::load_bits(m, i);
+      uint32_t lo = ((cb & 0x00007fffu) != 0) ? (nb & 0xffffu) : (mb & 0xffffu);
+      uint32_t hi = (((cb >> 16) & 0x00007fffu) != 0) ? ((nb >> 16) & 0xffffu) : ((mb >> 16) & 0xffffu);
+      PackedTraits<Tag>::store_bits(d, i, lo | (hi << 16));
+    });
+    return;
+  }
   ParallelFor(count, [&](uint32_t i) { d[i] = Tag::get(c, i) != 0 ? n[i] : m[i]; });
 }
 
 __device__ __forceinline__ void CopyBytesParallel(uint8_t *dst, const uint8_t *src, uint32_t bytes);
 
 template <typename DstTag, typename SrcTag, typename Conv>
-__device__ __forceinline__ void CastOp(VmCtx &ctx, uint32_t xd, uint32_t xn, uint32_t count, Conv conv) {
+__device__ __forceinline__ void CastOp(VmCtx& ctx, uint32_t xd, uint32_t xn, uint32_t count, Conv conv) {
   using DS = typename DstTag::S;
   using SS = typename SrcTag::S;
   DS *d = UBPtr<DS>(ctx, xd);
   const SS *s = UBCPtr<SS>(ctx, xn);
+  if constexpr (SameType<DstTag, F16Tag>::value && SameType<SrcTag, F32Tag>::value) {
+    const uint32_t pairs = count >> 1;
+    __half2 *dp = reinterpret_cast<__half2 *>(d);
+    const float *sp = reinterpret_cast<const float *>(s);
+    ParallelFor(pairs, [&](uint32_t i) { dp[i] = __floats2half2_rn(sp[2 * i], sp[2 * i + 1]); });
+    return;
+  }
+  if constexpr (SameType<DstTag, F32Tag>::value && SameType<SrcTag, F16Tag>::value) {
+    const uint32_t pairs = count >> 1;
+    const __half2 *sp = reinterpret_cast<const __half2 *>(s);
+    float *dp = reinterpret_cast<float *>(d);
+    ParallelFor(pairs, [&](uint32_t i) {
+      float2 v = __half22float2(sp[i]);
+      dp[2 * i] = v.x;
+      dp[2 * i + 1] = v.y;
+    });
+    return;
+  }
+  if constexpr (SameType<DstTag, BF16Tag>::value && SameType<SrcTag, F32Tag>::value) {
+    const uint32_t pairs = count >> 1;
+    uint32_t *dp = reinterpret_cast<uint32_t *>(d);
+    const float *sp = reinterpret_cast<const float *>(s);
+    ParallelFor(pairs, [&](uint32_t i) {
+      uint32_t lo = static_cast<uint32_t>(F32ToBF16(sp[2 * i]));
+      uint32_t hi = static_cast<uint32_t>(F32ToBF16(sp[2 * i + 1]));
+      dp[i] = lo | (hi << 16);
+    });
+    return;
+  }
+  if constexpr (SameType<DstTag, F32Tag>::value && SameType<SrcTag, BF16Tag>::value) {
+    const uint32_t pairs = count >> 1;
+    const uint32_t *sp = reinterpret_cast<const uint32_t *>(s);
+    float *dp = reinterpret_cast<float *>(d);
+    ParallelFor(pairs, [&](uint32_t i) {
+      uint32_t bits = sp[i];
+      dp[2 * i] = BF16ToF32(static_cast<uint16_t>(bits));
+      dp[2 * i + 1] = BF16ToF32(static_cast<uint16_t>(bits >> 16));
+    });
+    return;
+  }
   ParallelFor(count, [&](uint32_t i) { d[i] = conv(s[i]); });
 }
 
@@ -2136,7 +2627,7 @@ __global__ void dvm_vm_gpu_packed_code(__grid_constant__ const vPwProgram progra
 }
 
 __global__ void dvm_vm_gpu(__grid_constant__ const VmParam param) {
-  extern __shared__ uint8_t smem[];
+  extern __shared__ __align__(16) uint8_t smem[];
   uint64_t *code = const_cast<uint64_t *>(param.code);
   uint64_t entry = code[1];
   if (entry & V_ENTRY_FLAG_EXTERN_CODE) {
