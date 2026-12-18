@@ -791,6 +791,11 @@ VfFusionOp::VfFusionOp(const VfPartition &partition, uint64_t func_id)
       xout_data_(this, output_count_ - 1) {
   ASSERT(input_count_ > 0 && output_count_ > 0);
   ASSERT(input_count_ + output_count_ <= VfFusionLimits::kMaxIO);
+  if (!partition.nodes.empty() &&
+      std::all_of(partition.nodes.begin(), partition.nodes.end(),
+                  [](const NDObject *node) { return node->SharedNdd() && node->InplaceProp(); })) {
+    SetFlag(OBJ_FLAG_CUSTOM_ELEMWISE);
+  }
   func_id_ = func_id;
   shape_ = *partition.outputs.front()->shape_ref_;
   if (input_count_ > 2) {
@@ -832,6 +837,7 @@ NDObject *VfFusionOp::Clone(CloneHelper &h) {
   }
 
   auto *clone = new VfFusionOp(partition, func_id_);
+  clone->SetFlag(flags_ & OBJ_FLAG_CUSTOM_ELEMWISE);
   for (int i = 0; i < xout_data_.out_num; ++i) {
     h.SetClone(xout_data_.data[i], clone->xout_data_.data[i]);
   }

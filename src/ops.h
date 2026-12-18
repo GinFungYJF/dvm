@@ -443,6 +443,7 @@ class VectorKernel;
 #define OBJ_FLAG_VIEW_LOAD_FRACTAL (1u << 31)
 #define OBJ_FLAG_VIEW_LOAD_FRACTAL_ROW_MAJOR (1u << 28)
 #define OBJ_FLAG_REDUCE_RMPAD_EN (1u << 30)
+#define OBJ_FLAG_CUSTOM_ELEMWISE (1u << 30)
 
 class DVM_EXPORT NDObject {
  public:

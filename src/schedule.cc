@@ -1405,12 +1405,25 @@ bool CanScheduleReduction(const VectorKernel &kernel, const DimArray &output) {
   for (auto op : kernel.objects_) {
     if (op->type_id_ == kInt64 || op->type_id_ == kBool) return false;
     if (!op->IsSimd()) {
-      if (op->obj_id_ != kLoad && op->obj_id_ != kStore) return false;
-      if (static_cast<NDAccess *>(op)->stride_) return false;
-    } else if (op->obj_id_ == kReduce) {
-      if (!(op->lhs_->nd_.dims() == domain && op->nd_.dims() == output)) return false;
-    } else if (op->obj_id_ != kBroadcastTo && op->obj_id_ != kBroadcastS) {
-      if (!op->SharedNdd() || !op->InplaceProp()) return false;
+      if ((op->obj_id_ != kLoad && op->obj_id_ != kStore) || static_cast<NDAccess *>(op)->stride_) return false;
+      continue;
+    }
+    if (op->SharedNdd() && op->InplaceProp()) continue;
+    switch (op->obj_id_) {
+      case kBroadcastTo:
+      case kBroadcastS:
+        break;
+      case kReduce:
+        if (!(op->lhs_->nd_.dims() == domain && op->nd_.dims() == output)) return false;
+        break;
+      case kCustom:
+        if (!op->CheckFlag(OBJ_FLAG_CUSTOM_ELEMWISE)) return false;
+        break;
+      case kExtOut:
+        if (!op->lhs_->CheckFlag(OBJ_FLAG_CUSTOM_ELEMWISE)) return false;
+        break;
+      default:
+        return false;
     }
   }
   return true;

@@ -904,3 +904,30 @@ def test_gather_workspace_before_multi_output_vf(mode, dtype):
     t.store_expect(out, expected * 2)
     for _ in range(2):
         assert t.run_check()
+
+
+@arg_mark(plat_marks=["platform_ascend910b"], level_mark="level0", card_mark="onecard", essential_mark="essential")
+@pytest.mark.skipif(dvm.Device.arch() != "AscendC310", reason="VF Fusion only supports C310")
+def test_vf_reduce_schedule():
+    dvm.Kernel.set_vf_fusion(2)
+    shape = (1, 16, 4, 5120)
+    a = np.random.normal(0.0, 0.5, shape).astype(np.float32)
+    b = np.random.normal(0.0, 0.5, shape).astype(np.float32)
+    c = np.random.normal(0.0, 0.5, shape).astype(np.float32)
+    t = Tester("vector", use_pass_opt=True)
+    t.set_deterministic(True)
+    x, y, z = t.load(a), t.load(b), t.load(c)
+    v1 = t.add(t.abs(x), y)
+    v2 = t.mul(v1, z)
+    s = t.sum(v2, [2], True)
+    exp1 = np.abs(a) + b
+    exp2 = np.sum(exp1 * c, axis=2, keepdims=True)
+    t.store_expect(v1, exp1, eps=1e-4)
+    t.store_expect(s, exp2, eps=1e-3)
+    ok = t.run_check()
+    dump, das = t.dump(), t.das()
+    t.set_deterministic(False)
+    assert ok
+    assert "Custom" in dump and "ExtOut" in dump
+    assert "view_load" in das
+    assert "SumJoin" not in das and "store_atomic" not in das
