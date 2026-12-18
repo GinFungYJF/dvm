@@ -1,10 +1,9 @@
 <!-- markdownlint-disable MD033 MD041 -->
-<!-- The centered header, navigation anchors, and QR image use HTML for layout and sizing. -->
+<!-- The centered header and navigation anchors use HTML for layout. -->
 
 <div align="center">
   <h1>Device Virtual Machine (DVM)</h1>
 
-[![WeChat 微信交流群](https://img.shields.io/badge/WeChat-64A519?style=flat&logo=wechat&logoColor=07C160)](#akg-sig)
 [![Document 文档](https://img.shields.io/badge/Document-0088CC?style=flat&logo=readthedocs&logoColor=white)](#documentation)
 [![Paper 技术论文](https://img.shields.io/badge/Paper-red?style=flat&logo=arxiv&logoColor=white)](https://arxiv.org/abs/2603.24239)
 
@@ -184,15 +183,6 @@ DVM 的发布计划为每季度一个稳定版。维护者从 `master` 选定提
 欢迎提交 Issue 和 Pull Request，参与问题反馈、文档、测试、新算子及编译和执行性能优化。
 开发环境、验证与评审流程见[贡献指南](CONTRIBUTING.zh.md)。
 较大特性请先通过 [Issue](https://github.com/mindspore-ai/dvm/issues/new/choose) 讨论方案，再开始实现。
-
-<a id="akg-sig"></a>
-<a id="special-interest-groupsig"></a>
-
-### AKG SIG
-
-如果对 DVM 的技术方向感兴趣，欢迎扫描下方二维码加入 AKG SIG 群，与社区开发者交流使用经验和开发方案。
-
-<img src="docs/figures/AKG_QRCode.png" alt="AKG SIG 社区交流群二维码" width="220" />
 
 ---
 

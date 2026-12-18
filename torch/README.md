@@ -114,21 +114,24 @@ Call `torch_dvm.flush()` before passing a pending tensor's data pointer to an ex
 
 We compared native eager training with `torch_dvm` on the same NVIDIA A100 PCIe 40 GB GPU
 using PyTorch `2.15.0+cu132`. The PyTorch Hugging Face suite (`benchmarks/dynamo/huggingface.py`)
-used its default batch sizes with `--training --performance --amp --nothing --disable-cudagraphs`.
-All seven models passed its accuracy check.
+used its default batch sizes with `--training --performance --amp --disable-cudagraphs`.
+All nine models passed its accuracy check.
 
 | Model | Batch size | Native eager (ms/step) | `torch_dvm` (ms/step) | End-to-end speedup |
 | --- | ---: | ---: | ---: | ---: |
-| `GoogleFnet` | 16 | 110.79 | 86.48 | 1.2811× |
-| `T5Small` | 4 | 92.39 | 76.52 | 1.2074× |
-| `T5ForConditionalGeneration` | 4 | 92.42 | 76.84 | 1.2027× |
-| `DistillGPT2` | 16 | 88.11 | 76.52 | 1.1515× |
-| `AlbertForMaskedLM` | 4 | 232.15 | 203.41 | 1.1413× |
-| `DistilBertForMaskedLM` | 128 | 75.15 | 69.42 | 1.0825× |
-| `BertForMaskedLM` | 16 | 69.64 | 66.80 | 1.0425× |
+| `GoogleFnet` | 16 | 110.55 | 85.65 | **1.2907×** |
+| `T5Small` | 4 | 92.51 | 75.66 | **1.2227×** |
+| `T5ForConditionalGeneration` | 4 | 92.46 | 75.70 | **1.2215×** |
+| `DistillGPT2` | 16 | 88.00 | 76.36 | **1.1524×** |
+| `AlbertForMaskedLM` | 4 | 229.54 | 201.16 | **1.1411×** |
+| `DistilBertForMaskedLM` | 128 | 74.84 | 69.01 | **1.0844×** |
+| `PLBartForCausalLM` | 8 | 60.45 | 56.25 | **1.0747×** |
+| `LayoutLMForMaskedLM` | 16 | 112.13 | 104.40 | **1.0740×** |
+| `BertForMaskedLM` | 16 | 69.30 | 66.14 | **1.0477×** |
 
-Each round reports the median of 30 measurements. The table shows the median across three rounds.
-Speedup is the ratio of the unrounded native eager and `torch_dvm` step times.
+In each round, we take the median of 30 step times for each mode.
+Speedup is calculated by dividing the native eager median by the `torch_dvm` median, using unrounded values.
+The table shows the median speedup across three rounds and the step times from the corresponding round.
 
 ## Debugging
 

@@ -1,10 +1,9 @@
 <!-- markdownlint-disable MD033 MD041 -->
-<!-- The centered header, navigation anchors, and QR image use HTML for layout and sizing. -->
+<!-- The centered header and navigation anchors use HTML for layout. -->
 
 <div align="center">
   <h1>Device Virtual Machine (DVM)</h1>
 
-[![WeChat community](https://img.shields.io/badge/WeChat-64A519?style=flat&logo=wechat&logoColor=07C160)](#akg-sig)
 [![Documentation](https://img.shields.io/badge/Document-0088CC?style=flat&logo=readthedocs&logoColor=white)](#documentation)
 [![Paper](https://img.shields.io/badge/Paper-red?style=flat&logo=arxiv&logoColor=white)](https://arxiv.org/abs/2603.24239)
 
@@ -200,16 +199,6 @@ Issues and pull requests are welcome, including bug reports, documentation, test
 or execution optimizations. Start with the [Contribution Guide](CONTRIBUTING.md) for development setup, validation,
 and the review workflow. Discuss substantial features in an [issue](https://github.com/mindspore-ai/dvm/issues/new/choose)
 before implementation.
-
-<a id="akg-sig"></a>
-<a id="special-interest-groupsig"></a>
-
-### AKG SIG
-
-If you are interested in DVM's technical direction, scan the QR code below to join the AKG SIG group and discuss
-usage and development with the community.
-
-<img src="docs/figures/AKG_QRCode.png" alt="AKG SIG community QR code" width="220" />
 
 ---
 

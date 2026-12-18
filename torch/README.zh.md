@@ -101,20 +101,24 @@ TORCH_DVM_FUSION="True disable_ops=relu" python example.py
 ## 性能
 
 在同一张 NVIDIA A100 PCIe 40 GB 上，使用 PyTorch `2.15.0+cu132` 对比原生 eager 和启用 `torch_dvm` 后的训练性能。
-测试使用 PyTorch Hugging Face 套件（`benchmarks/dynamo/huggingface.py`）的默认批大小和 `--training --performance --amp --nothing --disable-cudagraphs` 参数。
-7 个模型均通过套件的精度检查。
+测试使用 PyTorch Hugging Face 套件（`benchmarks/dynamo/huggingface.py`）的默认批大小和 `--training --performance --amp --disable-cudagraphs` 参数。
+9 个模型均通过套件的精度检查。
 
 | 模型 | 批大小 | 原生 eager（毫秒/步） | `torch_dvm`（毫秒/步） | 端到端加速比 |
 | --- | ---: | ---: | ---: | ---: |
-| `GoogleFnet` | 16 | 110.79 | 86.48 | 1.2811× |
-| `T5Small` | 4 | 92.39 | 76.52 | 1.2074× |
-| `T5ForConditionalGeneration` | 4 | 92.42 | 76.84 | 1.2027× |
-| `DistillGPT2` | 16 | 88.11 | 76.52 | 1.1515× |
-| `AlbertForMaskedLM` | 4 | 232.15 | 203.41 | 1.1413× |
-| `DistilBertForMaskedLM` | 128 | 75.15 | 69.42 | 1.0825× |
-| `BertForMaskedLM` | 16 | 69.64 | 66.80 | 1.0425× |
+| `GoogleFnet` | 16 | 110.55 | 85.65 | **1.2907×** |
+| `T5Small` | 4 | 92.51 | 75.66 | **1.2227×** |
+| `T5ForConditionalGeneration` | 4 | 92.46 | 75.70 | **1.2215×** |
+| `DistillGPT2` | 16 | 88.00 | 76.36 | **1.1524×** |
+| `AlbertForMaskedLM` | 4 | 229.54 | 201.16 | **1.1411×** |
+| `DistilBertForMaskedLM` | 128 | 74.84 | 69.01 | **1.0844×** |
+| `PLBartForCausalLM` | 8 | 60.45 | 56.25 | **1.0747×** |
+| `LayoutLMForMaskedLM` | 16 | 112.13 | 104.40 | **1.0740×** |
+| `BertForMaskedLM` | 16 | 69.30 | 66.14 | **1.0477×** |
 
-每轮测量 30 次并取中位数，表中列出 3 轮结果的中位数。端到端加速比为原生 eager 与 `torch_dvm` 每步耗时之比，按未舍入的耗时计算。
+每轮对原生 eager 和 `torch_dvm` 各测量 30 次单步耗时，分别取中位数。
+端到端加速比为前者除以后者，计算时使用未舍入的数值。
+表中列出 3 轮加速比的中位数及对应轮次的单步耗时。
 
 ## 调试
 
