@@ -1,6 +1,16 @@
 # DVM Release Notes
 
 ---
+### r2.12(2026.12.18: 48fc68fc)
++ add gpu backend: support vector and split kernel type.
++ add torch_dvm component: support runtime kernel fusion on PyTorch eager mode.
++ add agents component: including knowledge and skills for AI agents.
++ optimize split series kernels: support reduce spec fusion, support reshape spec fusion and add AsStrided api, support viewload fractal, remove vector parallel codegen.
++ add new ops: sigmoid, fma, fms, tanh, axpy, bitcast, shiftleft, shiftright. bitwise_and, bitwise_or, hpdiv.
++ schedule: support ReduceSch(c310) for multi-ranged reduce axis. FractalSchGen remove broadcast/reduce limit.
++ vm optimize: multi-strategy support of GatherLoad. c310 Reduce optimization, dispatch overhead optimization.
++ codegen/launch optimize: alloc static xbuf with actual size. external bytecode and inline up to 16 KiB on NPU.
++ refactor: reuse AscendC for c310 vm implement.
 
 ### r2.11(2026.9.24: a9b23a6c)
 + add view schedule: slice/concat/split fusion. fractal transpose. dup tiling for unfriendly inner axis.

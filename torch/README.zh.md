@@ -28,12 +28,12 @@
 
 ```bash
 bash build.sh -t
-python -m pip install dist/torch_dvm-2.11.0+pt2.15.0.cu132-cp311-cp311-linux_x86_64.whl
+python -m pip install dist/torch_dvm-<version>+pt2.15.0.cu132-cp311-cp311-linux_x86_64.whl
 ```
 
 使用上述官方 PyTorch wheel 时，`torch_dvm` 会编入 `sm_75`、`sm_80`、`sm_86`、`sm_90`、`sm_100` 和 `sm_120` 六个原生目标。[PyTorch 2.15.0 官方 wheel 构建配置](https://github.com/pytorch/pytorch/blob/v2.15.0/.ci/wheel/linux/build_env_setup.py#L67-L111)
 
-安装时使用构建日志打印的 wheel 路径。安装后的版本号包含 PyTorch 和 CUDA 版本，例如 `2.11.0+pt2.15.0.cu132`。安装依赖锁定到构建时的 PyTorch 发行版本。
+安装时使用构建日志打印的 wheel 路径。安装后的版本号包含 PyTorch 和 CUDA 版本，例如 `2.12.0+pt2.15.0.cu132`。安装依赖锁定到构建时的 PyTorch 发行版本。
 
 ## 使用示例
 

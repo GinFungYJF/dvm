@@ -36,14 +36,14 @@ For example, on Linux x86_64 with CPython 3.11, `torch==2.15.0+cu132` and CUDA T
 
 ```bash
 bash build.sh -t
-python -m pip install dist/torch_dvm-2.11.0+pt2.15.0.cu132-cp311-cp311-linux_x86_64.whl
+python -m pip install dist/torch_dvm-<version>+pt2.15.0.cu132-cp311-cp311-linux_x86_64.whl
 ```
 
 With the official PyTorch wheel in this example, `torch_dvm` includes six native targets (`sm_75`, `sm_80`,
 `sm_86`, `sm_90`, `sm_100`, and `sm_120`). [PyTorch 2.15.0 wheel configuration](https://github.com/pytorch/pytorch/blob/v2.15.0/.ci/wheel/linux/build_env_setup.py#L67-L111)
 
 Install the wheel path printed by your build. The installed version includes the PyTorch and CUDA
-versions, for example `2.11.0+pt2.15.0.cu132`. The wheel pins the PyTorch distribution it was built with.
+versions, for example `2.12.0+pt2.15.0.cu132`. The wheel pins the PyTorch distribution it was built with.
 
 ## Usage
 
