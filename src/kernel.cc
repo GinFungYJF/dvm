@@ -629,8 +629,10 @@ bool VectorKernel::TryEmitGpuProgram(int64_t live_peak) {
 class CodeGenHelper {
  public:
   static_assert(kObjectBulk < 64);
-  static constexpr uint64_t kThreadWiseMask = 1ull << kCast | 1ull << kUnary | 1ull << kBinary | 1ull << kBinaryS |
-                                              1ull << kCompare | 1ull << kCompareS | 1ull << kSelect | 1ull << kPower | 1ull << kBroadcastS;
+  // Barrier elision requires the same thread to own each element on both sides.
+  // Casts cross scalar/packed mappings and BroadcastS writes one element per thread.
+  static constexpr uint64_t kThreadWiseMask = 1ull << kUnary | 1ull << kBinary | 1ull << kBinaryS |
+                                              1ull << kCompare | 1ull << kCompareS | 1ull << kSelect | 1ull << kPower;
   static constexpr uint64_t kSyncMask = -1;
 
   CodeGenHelper(VectorKernel &kernel, uint32_t xbuf_size, uint32_t pool_size)
