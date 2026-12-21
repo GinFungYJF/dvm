@@ -348,12 +348,13 @@ static bool BuildTransposed(VectorKernel &kernel) {
 class PointwiseBuilder {
  public:
   PointwiseBuilder() = default;
-  uint32_t Build(const std::vector<NDObject *> &objects, NDObject *dom, vPwProgram &program, uint32_t lane_elems) {
+  bool Build(const std::vector<NDObject *> &objects, NDObject *dom, Code &code, uint32_t lane_elems) {
+    if (!AssignSlots(objects)) return false;
+    code.Alloc(sizeof(vPwProgram));
+    auto &program = code.GetPointwise();
     auto &domain = dom->nd_.dims();
     uint32_t insn_num = 0;
-    AssignSlots(objects);
-    const auto elements = dom->nd_.dims().prod();
-    program.elements = static_cast<uint32_t>(elements);
+    program.elements = static_cast<uint32_t>(domain.prod());
     uint64_t *pc = program.code;
     for (auto op : objects) {
       if (op->flags_ & OBJ_FLAG_DEAD || NeedSkip(op)) continue;
@@ -413,30 +414,26 @@ class PointwiseBuilder {
       insn_num++;
     }
     program.insn_num = insn_num;
-    return pc - program.code;
+    code.data_size_ = vPwProgram::HEAD_SIZE + (pc - program.code) * sizeof(uint64_t);
+    return true;
   }
 
   static bool NeedSkip(NDObject *op) { return (1ull << op->obj_id_) & (1ull << kLoadDummy | 1ull << kBroadcastTo); }
 
  private:
-  void AssignSlots(const std::vector<NDObject *> &objects) {
+  bool AssignSlots(const std::vector<NDObject *> &objects) {
     std::array<bool, kPointwiseRegs> regs{};
-    auto use = [this, &regs](NDObject *obj) {
+    bool overflow = false;
+    auto use = [this, &regs, &overflow](NDObject *obj) {
       obj = ResolveObj(obj);
-      if (obj->xbuf_ == kPointwiseRegs) {
-        for (uint32_t i = 0; i < kPointwiseRegs; ++i) {
-          if (!regs[i]) {
-            regs[i] = true;
-            obj->xbuf_ = i;
-            break;
-          }
-        }
+      if (obj->xbuf_ != kPointwiseRegs) return;
+      auto slot = std::find(regs.begin(), regs.end(), false);
+      if (slot == regs.end()) {
+        overflow = true;
+        return;
       }
-    };
-    auto define = [&regs](NDObject *obj) {
-      auto slot = static_cast<uint32_t>(obj->xbuf_);
-      ASSERT(slot < kPointwiseRegs);
-      regs[slot] = false;
+      *slot = true;
+      obj->xbuf_ = slot - regs.begin();
     };
     for (auto op : objects) {
       op->xbuf_ = kPointwiseRegs;
@@ -444,22 +441,18 @@ class PointwiseBuilder {
     for (auto it = objects.rbegin(); it != objects.rend(); ++it) {
       auto op = *it;
       if (op->flags_ & OBJ_FLAG_DEAD || NeedSkip(op)) continue;
-      if (op->lhs_ == nullptr || op->obj_id_ == kBroadcastS) {
-        define(op);
-      } else if (op->rhs_ == nullptr) {
-        if (op->obj_id_ != kStore) {
-          define(op);
-        }
-        use(op->lhs_);
-      } else {
-        define(op);
-        use(op->lhs_);
-        use(op->rhs_);
-        if (op->flags_ & OBJ_FLAG_XHS) {
-          use(static_cast<FmaOp *>(op)->Addend());
-        }
+      // Packed instructions read all operands before overwriting the destination slot.
+      if (op->obj_id_ != kStore) {
+        ASSERT(op->xbuf_ < kPointwiseRegs);
+        regs[op->xbuf_] = false;
+      }
+      if (op->obj_id_ != kBroadcastS) op->ForInput(use);
+      if (overflow) {
+        for (auto obj : objects) obj->xbuf_ = 0;
+        return false;
       }
     }
+    return true;
   }
 
   NDObject *ResolveObj(NDObject *op) {
@@ -545,7 +538,7 @@ class PointwiseBuilder {
 };
 }  // namespace gpu
 
-bool VectorKernel::TryEmitGpuProgram(int64_t live_peak) {
+bool VectorKernel::TryEmitGpuProgram() {
   using namespace gpu;
   if (BuildTransposed(*this)) {
     tile_num_ = code_.block_dim_;
@@ -563,7 +556,7 @@ bool VectorKernel::TryEmitGpuProgram(int64_t live_peak) {
   constexpr uint64_t kPointwiseOpMask = 1ull << kLoad | 1ull << kStore | 1ull << kLoadDummy | 1ull << kBroadcastTo |
                                         1ull << kBroadcastS | 1ull << kUnary | 1ull << kBinary | 1ull << kBinaryS |
                                         1ull << kFma | 1ull << kPower;
-  if (setting == kSettingOff || live_peak > kPointwiseRegs || max_type_ != min_type_) {
+  if (setting == kSettingOff || max_type_ != min_type_) {
     return false;
   }
   const DataType dtype = dom_->type_id_;
@@ -647,17 +640,16 @@ bool VectorKernel::TryEmitGpuProgram(int64_t live_peak) {
     lanes = std::min(setting & 0xffu, max_lane);
     threads = setting >> 8;
   }
-  code_.Alloc(sizeof(gpu::vPwProgram));
+  const uint32_t lane_elems = lanes * elems_per_lane;
+  if (!PointwiseBuilder().Build(objects_, dom_, code_, lane_elems)) return false;
   code_.target_ = Code::kTargetVec;
   auto &program = code_.GetPointwise();
   program.dtype = pw_dtype;
   program.lanes = lanes;
-  uint32_t used_words = gpu::PointwiseBuilder().Build(objects_, dom_, program, lanes * elems_per_lane);
-  code_.data_size_ = gpu::vPwProgram::HEAD_SIZE + used_words * sizeof(uint64_t);
   code_.vm_type_ = Code::kVmPointwise;
   code_.threads_ = threads;
   code_.shared_bytes_ = 0;
-  code_.block_dim_ = CeilDiv<uint32_t>(program.elements, threads * lanes * elems_per_lane);
+  code_.block_dim_ = CeilDiv<uint32_t>(program.elements, threads * lane_elems);
   tile_num_ = code_.block_dim_;
   return true;
 }
@@ -2721,7 +2713,7 @@ uint64_t VKernelS::CodeGen() {
   uint64_t core_limit = g_system.CoreNum();
   int64_t tile_size_limit = TileSizeLimit(live_peak);
   if (likely(tiles_.empty())) {
-    if (TryEmitGpuProgram(live_peak)) {
+    if (TryEmitGpuProgram()) {
       return 0;
     }
     TileUpdate update;

@@ -2955,11 +2955,12 @@ struct PwRegisters<PointwiseValues<Lanes>> {
 
   __device__ __forceinline__ PointwiseValues<Lanes> ReadSlot(uint32_t slot) const {
     if (slot == kPointwiseFastSlot) return slots[kPointwiseFastSlot];
+    PointwiseValues<Lanes> value;
 #pragma unroll
     for (uint32_t i = kPointwiseFastSlot + 1; i < kPointwiseRegs; ++i) {
-      if (slot == i) return slots[i];
+      if (slot == i) value = slots[i];
     }
-    __builtin_unreachable();
+    return value;
   }
 
   __device__ __forceinline__ void WriteSlot(uint32_t slot, PointwiseValues<Lanes> value) {
@@ -3128,26 +3129,30 @@ __device__ __forceinline__ void RunPointwise(const vPwProgram &program) {
 
   typename Value::Registers regs;
   auto pc = const_cast<uint64_t *>(program.code);
-  for (uint32_t i = 0; i < program.insn_num; ++i) {
+  for (uint32_t i = 0; i < program.insn_num; ++i, ++pc) {
     uint64_t head = pc[0];
     uint32_t id = head & 0xffu;
+    // The loop advances past the header. Only memory instructions have extra words.
+    auto decode_access = [&]() {
+      vPwAccess op;
+      vPwAccess::Decode(pc, head, op);
+      pc += vPwAccess::kWords - 1;
+      return op;
+    };
     switch (id) {
       case V_PW_LOAD: {
-        vPwAccess op;
-        op.Decode(pc, head, op);
+        auto op = decode_access();
         regs.WriteSlot(op.slot, Value::LoadAligned(op, dense));
         break;
       }
       case V_PW_STORE: {
-        vPwAccess op;
-        op.Decode(pc, head, op);
+        auto op = decode_access();
         regs.ReadSlot(op.slot).StoreAligned(op, dense);
         break;
       }
       case V_PW_LOAD_UNALIGN:
         if constexpr (Lanes == 4) {
-          vPwAccess op;
-          op.Decode(pc, head, op);
+          auto op = decode_access();
           regs.WriteSlot(op.slot, Value::LoadUnaligned(op, dense, program.elements - dense));
         } else {
           __trap();
@@ -3155,8 +3160,7 @@ __device__ __forceinline__ void RunPointwise(const vPwProgram &program) {
         break;
       case V_PW_STORE_UNALIGN:
         if constexpr (Lanes == 4) {
-          vPwAccess op;
-          op.Decode(pc, head, op);
+          auto op = decode_access();
           regs.ReadSlot(op.slot).StoreUnaligned(op, dense, program.elements - dense);
         } else {
           __trap();
@@ -3330,7 +3334,6 @@ __device__ __forceinline__ void RunPointwise(const vPwProgram &program) {
       default:
         return;
     }
-    pc += vPwWords(id);
   }
 }
 
