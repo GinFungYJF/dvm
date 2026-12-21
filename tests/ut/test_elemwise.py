@@ -13,6 +13,7 @@
 # limitations under the License.
 # ============================================================================
 
+import os
 import pytest
 import numpy as np
 import dvm
@@ -32,6 +33,22 @@ def test_unary(type, op, func):
     y = op(t, x)
     t.store_expect(y, func(a))
     assert (t.run_check())
+
+
+@arg_mark(plat_marks=['platform_gpu'], level_mark='level0', card_mark='onecard', essential_mark='essential')
+@pytest.mark.parametrize('count', [4, 5])
+def test_pointwise_slot_reuse(count):
+    t = Tester('vector:dyn')
+    data = np.arange(count * 128, dtype=np.float32).reshape(count, 128)
+    # Load every input before the first add, which can overwrite one of its operands.
+    inputs = [t.load(row) for row in data]
+    value = inputs[0]
+    for x in inputs[1:]:
+        value = t.add(value, x)
+    t.store_expect(value, data.sum(axis=0), eps=0)
+    assert t.run_check()
+    enabled = int(os.environ.get('DVM_GPU_POINTWISE', '1')) != 0
+    assert ('Pointwise.fp32(' in t.das()) == (enabled and count == 4)
 
 
 @arg_mark(plat_marks=['platform_ascend910b', 'platform_gpu'],

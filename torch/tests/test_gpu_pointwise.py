@@ -175,10 +175,8 @@ def check_gelu_training(packed):
     expected = run()
     actual, kernels = profile(run, x)
     assert torch_dvm.stats()["graph_sizes"] == {8: 1, 11: 1}
-    assert len(kernels) == 2 and all("dvm_vm_gpu" in k for k in kernels)
-    # Backward has five live values, exceeding the packed VM's four registers.
-    assert ("dvm_vm_gpu_packed_code" in kernels[0]) == packed
-    assert "dvm::gpu::dvm_vm_gpu(" in kernels[1]
+    kernel = "dvm_vm_gpu_packed_code" if packed else "dvm::gpu::dvm_vm_gpu("
+    assert len(kernels) == 2 and all(kernel in k for k in kernels), kernels
     for got, want in zip(actual, expected):
         assert torch.equal(got.view(torch.int32), want.view(torch.int32))
 
@@ -249,9 +247,9 @@ def run_cases(setting):
             check_case("full", False)
             return
         for case in ("full", "packed_tail", "column_store", "final_only", "five_outputs", "inplace", "scalar_store",
-                     "odd_width", "short_tail", "ragged_outputs", "middle_broadcast", "offset"):
+                     "odd_width", "short_tail", "ragged_outputs", "middle_broadcast", "fanout", "offset"):
             check_case(case, True)
-        for case in ("fanout", "register_pressure", "long_chain", "half"):
+        for case in ("register_pressure", "long_chain", "half"):
             check_case(case, False)
         check_partial_overlap()
 
