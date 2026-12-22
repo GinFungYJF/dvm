@@ -26,7 +26,7 @@ import torch
 if __name__ == "__main__":
     sys.path.insert(0, str(Path(__file__).resolve().parents[2]))
 
-from conftest import CUDA, assert_signed_close, fused, torch_dvm
+from conftest import CUDA, assert_signed_close, fused, run_eager_and_fused, torch_dvm
 from tests.mark_utils import arg_mark
 
 
@@ -181,6 +181,22 @@ def check_gelu_training(packed):
     assert "dvm::gpu::dvm_vm_gpu(" in kernels[1]
     for got, want in zip(actual, expected):
         assert torch.equal(got.view(torch.int32), want.view(torch.int32))
+
+
+@arg_mark(plat_marks=['platform_gpu'], level_mark='level0', card_mark='onecard', essential_mark='essential')
+@CUDA
+def test_amp_gelu_backward():
+    # Autocast introduces an FP32 multiply feeding a packed FP16 cast in backward.
+    x = torch.randn(1, 512, 3072, device="cuda", dtype=torch.float16, requires_grad=True)
+    grad = torch.randn_like(x, dtype=torch.float32)
+
+    def run():
+        with torch.autocast("cuda", dtype=torch.float16):
+            y = .5 * x * (1. + torch.tanh(math.sqrt(2 / math.pi) * (x + .044715 * x.pow(3.))))
+        return torch.autograd.grad(y, x, grad)[0]
+
+    actual, expected = run_eager_and_fused(run)
+    torch.testing.assert_close(actual, expected, rtol=0, atol=0)
 
 
 def check_scalar_fma(packed):
