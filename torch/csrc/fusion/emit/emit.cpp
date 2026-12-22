@@ -20,6 +20,7 @@
 #include <ATen/MemoryOverlap.h>
 #include <ATen/WrapDimUtilsMulti.h>
 #include <c10/core/ScalarType.h>
+#include <torch/version.h>
 
 #include <cmath>
 #include <limits>
@@ -125,8 +126,12 @@ std::optional<double> BinaryAlpha(dvm::BinaryType op, const at::Tensor &input,
   if (value == 1.0) {
     return UnitAlphaFactor(op);
   }
-  // ATen implements sub with -alpha in the original Scalar type. Negating after
-  // the FP32 conversion would give integer zero the wrong sign.
+#if TORCH_VERSION_MAJOR > 2 || (TORCH_VERSION_MAJOR == 2 && TORCH_VERSION_MINOR >= 16)
+  // ATen casts integer alpha before negation for FP32 sub to preserve -0 and avoid INT64_MIN overflow.
+  if (op == dvm::kSub && input.scalar_type() == at::kFloat && alpha.isIntegral(false)) {
+    return -alpha.toFloat();
+  }
+#endif
   const auto factor = op == dvm::kSub ? -alpha : alpha;
   if (integral) {
     const double signed_value = factor.toDouble();
