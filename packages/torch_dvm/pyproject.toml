@@ -8,4 +8,4 @@ cuda-minimum = "12.0"
 [tool.pytest.ini_options]
 testpaths = ["../../torch/tests"]
 pythonpath = ["../.."]
-markers = ["platform_gpu", "level0", "onecard", "twocard", "essential"]
+markers = ["platform_gpu", "level0", "onecard", "allcards", "essential"]

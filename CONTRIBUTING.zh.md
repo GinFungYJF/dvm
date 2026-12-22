@@ -100,7 +100,7 @@ DEVICE_ID=0 python -m pytest -v tests/ut/test_elemwise.py -m platform_gpu
 
 构建 CUDA 版 DVM 并安装匹配的 `torch_dvm` wheel 后，在仓库根目录运行 `python -m pytest -m platform_gpu`，
 即可同时选取 `tests/ut` 和 `torch/tests` 中的 GPU 用例。用 `-m "platform_gpu and onecard"` 筛选单卡用例，
-用 `-m "platform_gpu and twocard"` 筛选双卡用例。请明确记录已验证配置与不支持的用例。
+用 `-m "platform_gpu and allcards"` 筛选多卡用例。请明确记录已验证配置与不支持的用例。
 
 ## 遵循代码与文档约定
 
