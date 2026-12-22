@@ -34,6 +34,32 @@ def test_view_bytecode_reservation():
 
 
 @arg_mark(plat_marks=['platform_ascend910b'], level_mark='level0', card_mark='onecard', essential_mark='essential')
+def test_view_load_reshape_singleton():
+    t = Tester()
+    packed = np.arange(8 * 14 * 13, dtype=np.float32).reshape(8, 14, 13)
+    target = t.view_load([8, 14, 3], [182, 13, 1], packed)
+    anchor = t.view_load([8, 1, 3], [182, 13, 1], packed)
+    delta = t.reshape(t.sub(target, anchor), [4, 2, 14, 3])
+    expected = packed[:, :, :3] - packed[:, :1, :3]
+    t.store_expect(delta, expected.reshape(4, 2, 14, 3), eps=0)
+    assert t.run_check()
+
+
+@arg_mark(plat_marks=['platform_ascend910b'], level_mark='level0', card_mark='onecard', essential_mark='essential')
+def test_view_store_reshape_singletons():
+    t = Tester()
+    data = np.arange(1, 25, dtype=np.float32).reshape(8, 1, 1, 3)
+    x = t.load(data)
+    # Splitting the batch on the other output also remaps the ViewStore strides.
+    shape = [4, 2, 1, 1, 3]
+    t.store_expect(t.reshape(x, shape), data.reshape(shape), eps=0)
+    expected = np.zeros((8, 2, 3, 4), dtype=np.float32)
+    expected[:, :1, :1, :3] = data
+    t.view_store_expect(x, [24, 12, 4, 1], expected, eps=0)
+    assert t.run_check()
+
+
+@arg_mark(plat_marks=['platform_ascend910b'], level_mark='level0', card_mark='onecard', essential_mark='essential')
 @pytest.mark.parametrize("in_shape, slice_shape, tile_depth, tile_tail", [
     ([30, 1000], [20, 500], 0, 0),
     ([30, 500], [20, 200], 1, 7),  # tile 1 with tail

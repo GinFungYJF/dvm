@@ -1338,13 +1338,9 @@ void NDGatherLoad::Dump(bool verbose, std::ostringstream &oss) {
   }
 }
 
-void NDViewLoad::DimChanged(NDObject *op) {
-  auto view = static_cast<NDViewLoad *>(op);
-  auto ref_stride = view->src_stride_ref_->data;
+static void RemapViewStride(const NDObject *view, const DimArray &dims, const int64_t *ref_stride, DimArray &stride) {
   auto ref_shape = view->shape_ref_->data;
-  int ref_idx = view->shape_ref_->size - 1;
-  auto &stride = view->src_stride_;
-  auto &dims = view->ndd_.dims;
+  int ref_idx = static_cast<int>(view->shape_ref_->size) - 1;
   size_t dim_size = dims.size();
   stride.resize(dim_size);
   int64_t acc_nd = 0;
@@ -1356,6 +1352,10 @@ void NDViewLoad::DimChanged(NDObject *op) {
         acc_stride *= dims[i - 1];
       }
     } else if (!acc_nd) {
+      // Singleton axes in the original view do not contribute to the address.
+      while (ref_idx >= 0 && ref_shape[ref_idx] == 1) {
+        --ref_idx;
+      }
       acc_stride = ref_stride[ref_idx] * ITEM_SIZE[view->type_id_];
       if (dims[i] != ref_shape[ref_idx]) {
         acc_nd = dims[i];
@@ -1377,6 +1377,11 @@ void NDViewLoad::DimChanged(NDObject *op) {
     }
     stride[i] = acc_stride;
   }
+}
+
+void NDViewLoad::DimChanged(NDObject *op) {
+  auto view = static_cast<NDViewLoad *>(op);
+  RemapViewStride(view, view->ndd_.dims, view->src_stride_ref_->data, view->src_stride_);
 }
 
 void NDViewLoad::Normalize(std::vector<NDObject *> &run_ops) {
@@ -1433,44 +1438,7 @@ void NDViewLoad::Dump(bool verbose, std::ostringstream &oss) {
 
 void NDViewStore::DimChanged(NDObject *op) {
   auto store = static_cast<NDViewStore *>(op);
-  auto ref_stride = store->dst_stride_ref_;
-  auto ref_shape = store->shape_ref_;
-  auto &stride = store->dst_stride_;
-  auto &dims = store->nd_;
-  size_t dim_size = dims.size();
-  stride.resize(dim_size);
-  int64_t acc_nd = 0;
-  int64_t acc_ref = 0;
-  int64_t acc_stride = ITEM_SIZE[store->type_id_];
-  int ref_idx = ref_shape->size - 1;
-  for (size_t i = 0; i < dim_size; ++i) {
-    if (dims[i] == 1) {
-      if (i > 0) {
-        acc_stride *= dims[i - 1];
-      }
-    } else if (!acc_nd) {
-      acc_stride = ref_stride->data[ref_idx] * ITEM_SIZE[store->type_id_];
-      stride[i] = acc_stride;
-      if (dims[i] != ref_shape->data[ref_idx]) {
-        acc_nd = dims[i];
-        acc_ref = ref_shape->data[ref_idx];
-      }
-      ref_idx--;
-    } else {
-      acc_stride *= dims[i - 1];
-      acc_nd *= dims[i];
-    }
-    // Complete the current reference-axis match for both merged and split axes.
-    if (acc_nd) {
-      while (acc_ref < acc_nd) {
-        acc_ref *= ref_shape->data[ref_idx--];
-      }
-      if (acc_nd == acc_ref) {
-        acc_nd = 0;
-      }
-    }
-    stride[i] = acc_stride;
-  }
+  RemapViewStride(store, store->nd_.dims(), store->dst_stride_ref_->data, store->dst_stride_);
 }
 
 void NDViewStore::Normalize(std::vector<NDObject *> &run_ops) {
