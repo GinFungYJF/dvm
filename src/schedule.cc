@@ -1416,6 +1416,9 @@ bool CanScheduleReduction(const VectorKernel &kernel, const DimArray &output) {
       case kReduce:
         if (!(op->lhs_->nd_.dims() == domain && op->nd_.dims() == output)) return false;
         break;
+      case kReshape:
+        if (!(op->nd_.dims() == op->lhs_->nd_.dims())) return false;
+        break;
       case kCustom:
         if (!op->CheckFlag(OBJ_FLAG_CUSTOM_ELEMWISE)) return false;
         break;
@@ -1431,9 +1434,11 @@ bool CanScheduleReduction(const VectorKernel &kernel, const DimArray &output) {
 
 class ReduceSch : public SchGenHelper {
  public:
-  ReduceSch(VectorKernel *kernel, const NDObject *reduce) : SchGenHelper(kernel), reduce_(reduce) {}
+  ReduceSch(VectorKernel *kernel, const ReduceOp *reduce) : SchGenHelper(kernel), reduce_(reduce) {}
 
-  int64_t CodeGen() override {
+  int64_t CodeGen() override { return CodeGen(-1); }
+
+  int64_t CodeGen(int64_t pre_live_peak) {
     const auto &domain = kernel_->DimSpace();
     const auto &output = reduce_->nd_.dims();
     if (!CanScheduleReduction(*kernel_, output)) return -1;
@@ -1449,7 +1454,8 @@ class ReduceSch : public SchGenHelper {
     auto view_bytes = kernel_->static_ops_.size() * (domain.size() + 2) * sizeof(uint64_t);
     auto code_bytes = RoundUp(kernel_->ReserveCodeSize() + view_bytes, 512ul);
     if (code_bytes >= kernel_->local_mem_size_) return -1;
-    int64_t buffers = kernel_->Analyze() + kernel_->static_ops_.size();
+    int64_t live_peak = pre_live_peak >= 0 ? pre_live_peak : kernel_->Analyze();
+    int64_t buffers = live_peak + kernel_->static_ops_.size();
     // Clear liveness marks before codegen analyzes the graph again.
     for (auto op : kernel_->objects_) op->Clear(op->index_);
     int64_t tile_elements = (kernel_->local_mem_size_ - code_bytes) / (buffers * item_size);
@@ -1475,24 +1481,59 @@ class ReduceSch : public SchGenHelper {
     for (auto op : kernel_->static_ops_) {
       if (op->nd_.dims() == output) static_cast<NDAccess *>(op)->stride_ = nullptr;
     }
+    if (kernel_->Flags() & KernelFlag::kSpeculate) {
+      kernel_->PrepareTiling();
+      if (unlikely(!kernel_->tile_size_)) {
+        kernel_->ProcessIdle();
+        return 0;
+      }
+      int64_t live_peak = kernel_->Analyze();
+      int64_t tile_size_limit = kernel_->TileSizeLimit(live_peak);
+      VectorKernel::TileUpdate update;
+      kernel_->ShapeTiling(tile_size_limit, cores, update);
+      kernel_->ApplyTiling(update);
+      if (!reduce_->RoundTile().empty()) {
+        return -1;
+      }
+      if (kernel_->tile_info_.flags & ObjectMeta::kSimdDim) {
+        kernel_->AlignSimd(tile_size_limit);
+      }
+      return kernel_->TileGen(live_peak, cores);
+    }
     return kernel_->DoCodeGen(cores);
   }
 
  private:
-  const NDObject *reduce_;
+  const ReduceOp *reduce_;
 };
 }  // namespace
 
+int64_t SpecReduceCodeGen(VectorKernel *kernel, SchGenHelper *&sch, int64_t live_peak) {
+  if (g_system.Arch() != AiCoreArch::kAiCore_C310) return -1;
+  if (sch == nullptr) {
+    const ReduceOp *reduce = nullptr;
+    for (auto op : kernel->objects_) {
+      if (op->obj_id_ == kReduce) {
+        reduce = static_cast<const ReduceOp *>(op);
+        break;
+      }
+    }
+    if (reduce == nullptr) return -1;
+    sch = new ReduceSch(kernel, reduce);
+  }
+  return static_cast<ReduceSch *>(sch)->CodeGen(live_peak);
+}
+
 SchGenHelper *BuildViewSch(VectorKernel *kernel, const std::vector<NDObject *> &objects) {
   NDObject *view = nullptr;
-  NDObject *reduce = nullptr;
+  const ReduceOp *reduce = nullptr;
   for (auto op : objects) {
     if (op->obj_id_ == kSliceOp || op->obj_id_ == kConcat ||
         (op->obj_id_ == kSplitOp && static_cast<SplitOp *>(op)->slice_idx_ == 0)) {
       if (view != nullptr) return new GeneralViewSchGen(kernel, objects);
       view = op;
     } else if (op->obj_id_ == kReduce) {
-      reduce = op;
+      reduce = static_cast<const ReduceOp *>(op);
     }
   }
   if (view == nullptr) {

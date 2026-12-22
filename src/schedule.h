@@ -178,5 +178,6 @@ class GeneralViewSchGen : public SchGenHelper {
 };
 
 SchGenHelper *BuildViewSch(VectorKernel *kernel, const std::vector<NDObject *> &objects);
+int64_t SpecReduceCodeGen(VectorKernel *kernel, SchGenHelper *&sch, int64_t live_peak);
 }  // namespace dvm
 #endif  // _DVM_SCHEDULE_H_

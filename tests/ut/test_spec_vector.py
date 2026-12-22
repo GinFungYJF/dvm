@@ -526,3 +526,71 @@ def test_dyn_spec_determ_sum_switch():
     t.set_deterministic(False)
 
 
+@arg_mark(plat_marks=['platform_ascend910b'], level_mark='level0', card_mark='onecard', essential_mark='essential')
+@pytest.mark.skipif(dvm.Device.arch() != "AscendC310", reason="C310 reduction scheduling")
+def test_spec_reduce_schedule():
+    t = Tester("vector:spec", use_pass_opt=True)
+    t.set_deterministic(True)
+    a0 = np.random.normal(0.0, 0.5, [1, 4, 4]).astype(np.float32)
+    a1 = np.random.normal(0.0, 0.5, [1, 4, 4, 5120]).astype(np.float16)
+    w = t.broadcast(t.reshape(t.load(a0), [1, 4, 4, 1]), [1, 4, 4, 5120])
+    s = t.sum(t.mul(w, t.cast(t.load(a1), "float32")), [2], False)
+    t.spec_next()
+    y = t.cast(s, "float16")
+    exp_s = np.sum(a0[..., None] * a1.astype(np.float32), axis=2)
+    t.store_expect(s, exp_s, eps=1e-2)
+    t.store_expect(y, exp_s.astype(np.float16), eps=2e-2)
+    ok = t.run_check()
+    dump, das = t.dump(), t.das()
+    t.set_deterministic(False)
+    assert ok
+    assert "// stage " not in dump
+    assert "view_load" in das and "SumJoin" not in das and "store_atomic" not in das
+
+
+@arg_mark(plat_marks=['platform_ascend910b'], level_mark='level0', card_mark='onecard', essential_mark='essential')
+@pytest.mark.skipif(dvm.Device.arch() != "AscendC310", reason="C310 reduction scheduling")
+def test_dyn_spec_reduce_schedule_switch():
+    t = Tester("vector:spec,dyn", use_pass_opt=True)
+    t.set_deterministic(True)
+    x = t.load([1, -1, -1, -1], "float32")
+    y = t.load([1, -1, -1, -1], "float32")
+    s = t.sum(t.add(t.mul(x, y), 0.25), [2], False)
+    t.spec_next()
+    st_s = t.store(s)
+    st_c = t.store(t.cast(s, "float16"))
+    cases = [
+        ((1, 2, 512, 256), 2, None),
+        ((1, 4, 4, 5120), 1, True),
+        ((1, 4, 4, 64), 1, False),
+    ]
+    for shp, exp_stg, exp_vl in cases:
+        a = np.random.normal(0.0, 0.2, shp).astype(np.float32)
+        b = np.random.normal(0.0, 0.2, shp).astype(np.float32)
+        t.input(x, a)
+        t.input(y, b)
+        t.run()
+        exp_s = np.sum(a * b + 0.25, axis=2)
+        assert t.check(st_s, exp_s, eps=1e-2)
+        assert t.check(st_c, exp_s.astype(np.float16), eps=5e-2)
+        dump, das = t.dump(), t.das()
+        assert (dump.count("// stage ") or 1) == exp_stg
+        if exp_vl is not None:
+            assert ("view_load" in das) == exp_vl
+    t.set_deterministic(False)
+
+
+@arg_mark(plat_marks=['platform_ascend910b'], level_mark='level0', card_mark='onecard', essential_mark='essential')
+@pytest.mark.skipif(dvm.Device.arch() != "AscendC310", reason="C310 reduction scheduling")
+def test_dyn_spec_reduce_schedule_axis0():
+    t = Tester("vector:spec,dyn", use_pass_opt=True)
+    x = t.load([-1, -1, -1], "float32")
+    s = t.sum(x, [0], True)
+    t.spec_next()
+    st = t.store(t.maximum(s, 0.0))
+    for shp in [(4096, 1, 1), (4096, 2, 1)]:
+        a = np.random.normal(1.0, 0.5, shp).astype(np.float32)
+        t.input(x, a)
+        t.run()
+        assert t.check(st, np.maximum(a.sum(axis=0, keepdims=True), 0.0), eps=1e-2)
+

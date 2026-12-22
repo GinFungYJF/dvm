@@ -427,7 +427,7 @@ class _SpecVector : public VKernelD {
   bool use_fall_{false};
   int last_stage_{0};
   std::vector<int> stage_ids_;
-  std::vector<NDObject *> post_reduces_;
+  std::vector<ReduceOp *> post_reduces_;
   VKernel *fall_kernel_{nullptr};
 };
 
