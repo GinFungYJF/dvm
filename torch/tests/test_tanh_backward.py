@@ -133,8 +133,7 @@ def test_tanh_backward_out_materializes_pending_grad_and_writes_original_storage
     torch.testing.assert_close(buffer, expected, rtol=0, atol=0)
 
 
-@arg_mark(plat_marks=['platform_gpu'], level_mark='level0', card_mark='twocard', essential_mark='essential')
-@pytest.mark.skipif(torch.cuda.device_count() < 2, reason="needs two CUDA devices")
+@arg_mark(plat_marks=['platform_gpu'], level_mark='level0', card_mark='allcards', essential_mark='essential')
 def test_tanh_backward_rejects_mixed_devices_after_materializing_grad():
     grad = torch.randn(17, device="cuda:0")
     saved = torch.randn(17, device="cuda:1").tanh()

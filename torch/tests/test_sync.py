@@ -33,8 +33,7 @@ def _classes(api):
     return torch.Stream, torch.Event
 
 
-@arg_mark(plat_marks=['platform_gpu'], level_mark='level0', card_mark='twocard', essential_mark='essential')
-@pytest.mark.skipif(torch.cuda.device_count() < 2, reason="needs two CUDA devices")
+@arg_mark(plat_marks=['platform_gpu'], level_mark='level0', card_mark='allcards', essential_mark='essential')
 def test_graph_uses_producing_device_across_default_streams():
     with torch.cuda.device(0):
         local = torch.ones(32, device="cuda")

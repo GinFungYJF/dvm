@@ -126,7 +126,7 @@ use a fresh shell or unset `DVM_ARCH` before sourcing `env.sh`.
 
 With the CUDA build of DVM and a matching `torch_dvm` wheel installed, run
 `python -m pytest -m platform_gpu` from the repository root to select GPU tests in both `tests/ut` and `torch/tests`.
-Use `-m "platform_gpu and onecard"` for single-GPU tests or `-m "platform_gpu and twocard"` for two-GPU tests.
+Use `-m "platform_gpu and onecard"` for single-GPU tests or `-m "platform_gpu and allcards"` for multi-GPU tests.
 Report the tested configuration and unsupported cases explicitly.
 
 ## Follow the code and documentation conventions

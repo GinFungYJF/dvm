@@ -227,8 +227,7 @@ def test_scaled_sub_inplace_obeys_tensor_overlap():
     check_fusion(same_tensor, graphs={})
 
 
-@arg_mark(plat_marks=['platform_gpu'], level_mark='level0', card_mark='twocard', essential_mark='essential')
-@pytest.mark.skipif(torch.cuda.device_count() < 2, reason="needs two CUDA devices")
+@arg_mark(plat_marks=['platform_gpu'], level_mark='level0', card_mark='allcards', essential_mark='essential')
 def test_scaled_sub_checks_devices():
     with torch.cuda.device(0):
         x = torch.ones(7, device="cuda:0")
