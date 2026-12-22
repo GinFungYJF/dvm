@@ -110,13 +110,17 @@ __device__ __forceinline__ void ParallelFor(uint32_t count, F f) {
   }
 }
 
-__device__ __forceinline__ double WarpReduceSum(double value) {
-  const unsigned mask = __activemask();
+template <uint32_t Width>
+__device__ __forceinline__ double SubWarpReduceSum(double value, unsigned mask) {
 #pragma unroll
-  for (int offset = 16; offset > 0; offset >>= 1) {
-    value += __shfl_down_sync(mask, value, offset);
+  for (uint32_t offset = Width >> 1; offset > 0; offset >>= 1) {
+    value += __shfl_down_sync(mask, value, offset, Width);
   }
   return value;
+}
+
+__device__ __forceinline__ double WarpReduceSum(double value) {
+  return SubWarpReduceSum<32>(value, __activemask());
 }
 
 __device__ __forceinline__ double BlockReduceSum(double value, double *scratch) {
@@ -257,24 +261,6 @@ __device__ __forceinline__ Bf16x2 Bf16x2FromNative(__nv_bfloat162 v) {
   return Bf16x2{static_cast<uint32_t>(raw.x) | (static_cast<uint32_t>(raw.y) << 16)};
 }
 
-__device__ __forceinline__ bool Bf16Compare(__nv_bfloat16 a, __nv_bfloat16 b, int type) {
-  switch (type) {
-    case V_CMP_EQ:
-      return __heq(a, b);
-    case V_CMP_NE:
-      return __hneu(a, b);
-    case V_CMP_GT:
-      return __hgt(a, b);
-    case V_CMP_GE:
-      return __hge(a, b);
-    case V_CMP_LT:
-      return __hlt(a, b);
-    case V_CMP_LE:
-      return __hle(a, b);
-    default:
-      return false;
-  }
-}
 #endif
 
 __device__ __forceinline__ float2 PackedToFloat2(__half2 v) { return __half22float2(v); }
@@ -697,22 +683,125 @@ __device__ __forceinline__ bool CompareValue(T a, T b, int type) {
   }
 }
 
-__device__ __forceinline__ bool HalfCompare(__half a, __half b, int type) {
-  switch (type) {
-    case V_CMP_EQ:
-      return __heq(a, b);
-    case V_CMP_NE:
-      return __hneu(a, b);
-    case V_CMP_GT:
-      return __hgt(a, b);
-    case V_CMP_GE:
-      return __hge(a, b);
-    case V_CMP_LT:
-      return __hlt(a, b);
-    case V_CMP_LE:
-      return __hle(a, b);
-    default:
-      return false;
+template <int Type>
+__device__ __forceinline__ bool CompareBitsF32(float a, float b) {
+  if constexpr (Type == V_CMP_EQ) {
+    return a == b;
+  } else if constexpr (Type == V_CMP_NE) {
+    return a != b;
+  } else if constexpr (Type == V_CMP_GT) {
+    return a > b;
+  } else if constexpr (Type == V_CMP_GE) {
+    return a >= b;
+  } else if constexpr (Type == V_CMP_LT) {
+    return a < b;
+  } else if constexpr (Type == V_CMP_LE) {
+    return a <= b;
+  } else {
+    return false;
+  }
+}
+
+template <typename Tag, int Type>
+__device__ __forceinline__ uint32_t PackedCompareMask(typename PackedTraits<Tag>::Pack a,
+                                                      typename PackedTraits<Tag>::Pack b) {
+  if constexpr (SameType<Tag, F16Tag>::value) {
+    if constexpr (Type == V_CMP_EQ) {
+      return __heq2_mask(a, b);
+    } else if constexpr (Type == V_CMP_NE) {
+      return __hneu2_mask(a, b);
+    } else if constexpr (Type == V_CMP_GT) {
+      return __hgt2_mask(a, b);
+    } else if constexpr (Type == V_CMP_GE) {
+      return __hge2_mask(a, b);
+    } else if constexpr (Type == V_CMP_LT) {
+      return __hlt2_mask(a, b);
+    } else if constexpr (Type == V_CMP_LE) {
+      return __hle2_mask(a, b);
+    } else {
+      return 0u;
+    }
+  } else {
+#if defined(__CUDA_ARCH__) && __CUDA_ARCH__ >= 800
+    __nv_bfloat162 na = Bf16x2ToNative(a);
+    __nv_bfloat162 nb = Bf16x2ToNative(b);
+    if constexpr (Type == V_CMP_EQ) {
+      return __heq2_mask(na, nb);
+    } else if constexpr (Type == V_CMP_NE) {
+      return __hneu2_mask(na, nb);
+    } else if constexpr (Type == V_CMP_GT) {
+      return __hgt2_mask(na, nb);
+    } else if constexpr (Type == V_CMP_GE) {
+      return __hge2_mask(na, nb);
+    } else if constexpr (Type == V_CMP_LT) {
+      return __hlt2_mask(na, nb);
+    } else if constexpr (Type == V_CMP_LE) {
+      return __hle2_mask(na, nb);
+    } else {
+      return 0u;
+    }
+#else
+    float2 fa = PackedToFloat2(a);
+    float2 fb = PackedToFloat2(b);
+    uint32_t lo = CompareBitsF32<Type>(fa.x, fb.x) ? 0x0000ffffu : 0u;
+    uint32_t hi = CompareBitsF32<Type>(fa.y, fb.y) ? 0xffff0000u : 0u;
+    return lo | hi;
+#endif
+  }
+}
+
+template <typename Tag>
+__device__ __forceinline__ uint32_t PackedMaskToBits(uint32_t mask) {
+  constexpr uint32_t kTrue = PackedTraits<Tag>::kTrueLane;
+  return ((mask >> 15) & 0x00010001u) * kTrue;
+}
+
+template <typename Tag, int Type>
+__device__ __forceinline__ void CmpOpPacked(VmCtx &ctx, uint32_t xd, uint32_t xn, uint32_t xm, uint32_t count) {
+  using S = typename Tag::S;
+  S *d = UBPtr<S>(ctx, xd);
+  const S *n = UBCPtr<S>(ctx, xn);
+  const S *m = UBCPtr<S>(ctx, xm);
+  const uint32_t pairs = count >> 1;
+  ParallelFor(pairs, [&](uint32_t i) {
+    auto a = PackedTraits<Tag>::load(n, i);
+    auto b = PackedTraits<Tag>::load(m, i);
+    uint32_t mask = PackedCompareMask<Tag, Type>(a, b);
+    PackedTraits<Tag>::store_bits(d, i, PackedMaskToBits<Tag>(mask));
+  });
+}
+
+template <typename Tag, int Type>
+__device__ __forceinline__ void CmpSOpPacked(VmCtx &ctx, uint32_t xd, uint32_t xn, uint32_t count,
+                                             typename Tag::scalar_t scalar) {
+  using S = typename Tag::S;
+  S *d = UBPtr<S>(ctx, xd);
+  const S *n = UBCPtr<S>(ctx, xn);
+  const uint32_t pairs = count >> 1;
+  if constexpr (SameType<Tag, F16Tag>::value) {
+    const __half2 packed_scalar = __half2half2(__float2half_rn(scalar));
+    ParallelFor(pairs, [&](uint32_t i) {
+      auto a = PackedTraits<Tag>::load(n, i);
+      uint32_t mask = PackedCompareMask<Tag, Type>(a, packed_scalar);
+      PackedTraits<Tag>::store_bits(d, i, PackedMaskToBits<Tag>(mask));
+    });
+  } else {
+#if defined(__CUDA_ARCH__) && __CUDA_ARCH__ >= 800
+    const uint16_t scalar_bits = __bfloat16_as_ushort(__float2bfloat16_rn(scalar));
+    const Bf16x2 packed_scalar{static_cast<uint32_t>(scalar_bits) | (static_cast<uint32_t>(scalar_bits) << 16)};
+    ParallelFor(pairs, [&](uint32_t i) {
+      auto a = PackedTraits<Tag>::load(n, i);
+      uint32_t mask = PackedCompareMask<Tag, Type>(a, packed_scalar);
+      PackedTraits<Tag>::store_bits(d, i, PackedMaskToBits<Tag>(mask));
+    });
+#else
+    ParallelFor(pairs, [&](uint32_t i) {
+      float2 a = PackedTraits<Tag>::to_float2(PackedTraits<Tag>::load(n, i));
+      uint32_t lo = CompareBitsF32<Type>(a.x, scalar) ? 0x0000ffffu : 0u;
+      uint32_t hi = CompareBitsF32<Type>(a.y, scalar) ? 0xffff0000u : 0u;
+      PackedTraits<Tag>::store_bits(d, i, PackedMaskToBits<Tag>(lo | hi));
+    });
+#endif
   }
 }
 
@@ -793,37 +882,34 @@ __device__ __forceinline__ void UnaryOp(VmCtx &ctx, uint32_t xd, uint32_t xn, ui
 template <typename Tag>
 __device__ __forceinline__ void CmpOp(VmCtx& ctx, uint32_t xd, uint32_t xn, uint32_t xm, uint32_t count, int type) {
   using S = typename Tag::S;
+  if constexpr (Is16BitTag<Tag>::value) {
+    switch (type) {
+      case V_CMP_EQ:
+        CmpOpPacked<Tag, V_CMP_EQ>(ctx, xd, xn, xm, count);
+        return;
+      case V_CMP_NE:
+        CmpOpPacked<Tag, V_CMP_NE>(ctx, xd, xn, xm, count);
+        return;
+      case V_CMP_GT:
+        CmpOpPacked<Tag, V_CMP_GT>(ctx, xd, xn, xm, count);
+        return;
+      case V_CMP_GE:
+        CmpOpPacked<Tag, V_CMP_GE>(ctx, xd, xn, xm, count);
+        return;
+      case V_CMP_LT:
+        CmpOpPacked<Tag, V_CMP_LT>(ctx, xd, xn, xm, count);
+        return;
+      case V_CMP_LE:
+        CmpOpPacked<Tag, V_CMP_LE>(ctx, xd, xn, xm, count);
+        return;
+      default:
+        CmpOpPacked<Tag, -1>(ctx, xd, xn, xm, count);
+        return;
+    }
+  }
   S *d = UBPtr<S>(ctx, xd);
   const S *n = UBCPtr<S>(ctx, xn);
   const S *m = UBCPtr<S>(ctx, xm);
-  if constexpr (Is16BitTag<Tag>::value) {
-    const uint32_t pairs = count >> 1;
-    constexpr uint32_t kTrue = PackedTraits<Tag>::kTrueLane;
-    ParallelFor(pairs, [&](uint32_t i) {
-      uint32_t lo;
-      uint32_t hi;
-      if constexpr (SameType<Tag, F16Tag>::value) {
-        __half2 a = PackedTraits<Tag>::load(n, i);
-        __half2 b = PackedTraits<Tag>::load(m, i);
-        lo = HalfCompare(__low2half(a), __low2half(b), type) ? kTrue : 0u;
-        hi = HalfCompare(__high2half(a), __high2half(b), type) ? kTrue : 0u;
-      } else {
-#if defined(__CUDA_ARCH__) && __CUDA_ARCH__ >= 800
-        __nv_bfloat162 a = Bf16x2ToNative(PackedTraits<Tag>::load(n, i));
-        __nv_bfloat162 b = Bf16x2ToNative(PackedTraits<Tag>::load(m, i));
-        lo = Bf16Compare(__low2bfloat16(a), __low2bfloat16(b), type) ? kTrue : 0u;
-        hi = Bf16Compare(__high2bfloat16(a), __high2bfloat16(b), type) ? kTrue : 0u;
-#else
-        float2 a = PackedTraits<Tag>::to_float2(PackedTraits<Tag>::load(n, i));
-        float2 b = PackedTraits<Tag>::to_float2(PackedTraits<Tag>::load(m, i));
-        lo = CompareValue(a.x, b.x, type) ? kTrue : 0u;
-        hi = CompareValue(a.y, b.y, type) ? kTrue : 0u;
-#endif
-      }
-      PackedTraits<Tag>::store_bits(d, i, lo | (hi << 16));
-    });
-    return;
-  }
   ParallelFor(count, [&](uint32_t i) {
     bool r = CompareValue(Tag::get(n, i), Tag::get(m, i), type);
     Tag::set(d, i, r ? 1 : 0);
@@ -834,35 +920,33 @@ template <typename Tag>
 __device__ __forceinline__ void CmpSOp(VmCtx& ctx, uint32_t xd, uint32_t xn, uint32_t count,
                                        typename Tag::scalar_t scalar, int type) {
   using S = typename Tag::S;
+  if constexpr (Is16BitTag<Tag>::value) {
+    switch (type) {
+      case V_CMP_EQ:
+        CmpSOpPacked<Tag, V_CMP_EQ>(ctx, xd, xn, count, scalar);
+        return;
+      case V_CMP_NE:
+        CmpSOpPacked<Tag, V_CMP_NE>(ctx, xd, xn, count, scalar);
+        return;
+      case V_CMP_GT:
+        CmpSOpPacked<Tag, V_CMP_GT>(ctx, xd, xn, count, scalar);
+        return;
+      case V_CMP_GE:
+        CmpSOpPacked<Tag, V_CMP_GE>(ctx, xd, xn, count, scalar);
+        return;
+      case V_CMP_LT:
+        CmpSOpPacked<Tag, V_CMP_LT>(ctx, xd, xn, count, scalar);
+        return;
+      case V_CMP_LE:
+        CmpSOpPacked<Tag, V_CMP_LE>(ctx, xd, xn, count, scalar);
+        return;
+      default:
+        CmpSOpPacked<Tag, -1>(ctx, xd, xn, count, scalar);
+        return;
+    }
+  }
   S *d = UBPtr<S>(ctx, xd);
   const S *n = UBCPtr<S>(ctx, xn);
-  if constexpr (Is16BitTag<Tag>::value) {
-    const uint32_t pairs = count >> 1;
-    constexpr uint32_t kTrue = PackedTraits<Tag>::kTrueLane;
-    ParallelFor(pairs, [&](uint32_t i) {
-      uint32_t lo;
-      uint32_t hi;
-      if constexpr (SameType<Tag, F16Tag>::value) {
-        __half2 a = PackedTraits<Tag>::load(n, i);
-        __half b = __float2half_rn(scalar);
-        lo = HalfCompare(__low2half(a), b, type) ? kTrue : 0u;
-        hi = HalfCompare(__high2half(a), b, type) ? kTrue : 0u;
-      } else {
-#if defined(__CUDA_ARCH__) && __CUDA_ARCH__ >= 800
-        __nv_bfloat162 a = Bf16x2ToNative(PackedTraits<Tag>::load(n, i));
-        __nv_bfloat16 b = __float2bfloat16_rn(scalar);
-        lo = Bf16Compare(__low2bfloat16(a), b, type) ? kTrue : 0u;
-        hi = Bf16Compare(__high2bfloat16(a), b, type) ? kTrue : 0u;
-#else
-        float2 a = PackedTraits<Tag>::to_float2(PackedTraits<Tag>::load(n, i));
-        lo = CompareValue(a.x, scalar, type) ? kTrue : 0u;
-        hi = CompareValue(a.y, scalar, type) ? kTrue : 0u;
-#endif
-      }
-      PackedTraits<Tag>::store_bits(d, i, lo | (hi << 16));
-    });
-    return;
-  }
   ParallelFor(count, [&](uint32_t i) {
     bool r = CompareValue(Tag::get(n, i), scalar, type);
     Tag::set(d, i, r ? 1 : 0);
@@ -900,15 +984,17 @@ __device__ __forceinline__ void CastOp(VmCtx& ctx, uint32_t xd, uint32_t xn, uin
   using SS = typename SrcTag::S;
   DS *d = UBPtr<DS>(ctx, xd);
   const SS *s = UBCPtr<SS>(ctx, xn);
+  const uint32_t pairs = count >> 1;
   if constexpr (SameType<DstTag, F16Tag>::value && SameType<SrcTag, F32Tag>::value) {
-    const uint32_t pairs = count >> 1;
     __half2 *dp = reinterpret_cast<__half2 *>(d);
     const float *sp = reinterpret_cast<const float *>(s);
     ParallelFor(pairs, [&](uint32_t i) { dp[i] = __floats2half2_rn(sp[2 * i], sp[2 * i + 1]); });
+    if ((count & 1u) != 0 && threadIdx.x == 0) {
+      d[count - 1] = conv(s[count - 1]);
+    }
     return;
   }
   if constexpr (SameType<DstTag, F32Tag>::value && SameType<SrcTag, F16Tag>::value) {
-    const uint32_t pairs = count >> 1;
     const __half2 *sp = reinterpret_cast<const __half2 *>(s);
     float *dp = reinterpret_cast<float *>(d);
     ParallelFor(pairs, [&](uint32_t i) {
@@ -916,10 +1002,12 @@ __device__ __forceinline__ void CastOp(VmCtx& ctx, uint32_t xd, uint32_t xn, uin
       dp[2 * i] = v.x;
       dp[2 * i + 1] = v.y;
     });
+    if ((count & 1u) != 0 && threadIdx.x == 0) {
+      d[count - 1] = conv(s[count - 1]);
+    }
     return;
   }
   if constexpr (SameType<DstTag, BF16Tag>::value && SameType<SrcTag, F32Tag>::value) {
-    const uint32_t pairs = count >> 1;
     uint32_t *dp = reinterpret_cast<uint32_t *>(d);
     const float *sp = reinterpret_cast<const float *>(s);
     ParallelFor(pairs, [&](uint32_t i) {
@@ -927,10 +1015,12 @@ __device__ __forceinline__ void CastOp(VmCtx& ctx, uint32_t xd, uint32_t xn, uin
       uint32_t hi = static_cast<uint32_t>(F32ToBF16(sp[2 * i + 1]));
       dp[i] = lo | (hi << 16);
     });
+    if ((count & 1u) != 0 && threadIdx.x == 0) {
+      d[count - 1] = conv(s[count - 1]);
+    }
     return;
   }
   if constexpr (SameType<DstTag, F32Tag>::value && SameType<SrcTag, BF16Tag>::value) {
-    const uint32_t pairs = count >> 1;
     const uint32_t *sp = reinterpret_cast<const uint32_t *>(s);
     float *dp = reinterpret_cast<float *>(d);
     ParallelFor(pairs, [&](uint32_t i) {
@@ -938,6 +1028,103 @@ __device__ __forceinline__ void CastOp(VmCtx& ctx, uint32_t xd, uint32_t xn, uin
       dp[2 * i] = BF16ToF32(static_cast<uint16_t>(bits));
       dp[2 * i + 1] = BF16ToF32(static_cast<uint16_t>(bits >> 16));
     });
+    if ((count & 1u) != 0 && threadIdx.x == 0) {
+      d[count - 1] = conv(s[count - 1]);
+    }
+    return;
+  }
+  if constexpr (SameType<DstTag, F16Tag>::value && SameType<SrcTag, I32Tag>::value) {
+    const int2 *sp = reinterpret_cast<const int2 *>(s);
+    uint32_t *dp = reinterpret_cast<uint32_t *>(d);
+    ParallelFor(pairs, [&](uint32_t i) {
+      int2 v = sp[i];
+      uint32_t lo = static_cast<uint32_t>(F32ToF16(static_cast<float>(v.x)));
+      uint32_t hi = static_cast<uint32_t>(F32ToF16(static_cast<float>(v.y)));
+      dp[i] = lo | (hi << 16);
+    });
+    if ((count & 1u) != 0 && threadIdx.x == 0) {
+      d[count - 1] = conv(s[count - 1]);
+    }
+    return;
+  }
+  if constexpr (SameType<DstTag, BoolTag>::value && SameType<SrcTag, F16Tag>::value) {
+    const uint32_t *sp = reinterpret_cast<const uint32_t *>(s);
+    uint16_t *dp = reinterpret_cast<uint16_t *>(d);
+    ParallelFor(pairs, [&](uint32_t i) {
+      uint32_t bits = sp[i];
+      uint32_t lo = (bits & 0x7fffu) != 0 ? 1u : 0u;
+      uint32_t hi = ((bits >> 16) & 0x7fffu) != 0 ? 1u : 0u;
+      dp[i] = static_cast<uint16_t>(lo | (hi << 8));
+    });
+    if ((count & 1u) != 0 && threadIdx.x == 0) {
+      d[count - 1] = conv(s[count - 1]);
+    }
+    return;
+  }
+  if constexpr (SameType<DstTag, I32Tag>::value && SameType<SrcTag, F16Tag>::value) {
+    const uint32_t *sp = reinterpret_cast<const uint32_t *>(s);
+    int2 *dp = reinterpret_cast<int2 *>(d);
+    ParallelFor(pairs, [&](uint32_t i) {
+      uint32_t bits = sp[i];
+      int32_t lo = static_cast<int32_t>(F16ToF32(static_cast<uint16_t>(bits)));
+      int32_t hi = static_cast<int32_t>(F16ToF32(static_cast<uint16_t>(bits >> 16)));
+      dp[i] = make_int2(lo, hi);
+    });
+    if ((count & 1u) != 0 && threadIdx.x == 0) {
+      d[count - 1] = conv(s[count - 1]);
+    }
+    return;
+  }
+  if constexpr (SameType<DstTag, I32Tag>::value && SameType<SrcTag, BF16Tag>::value) {
+    const uint32_t *sp = reinterpret_cast<const uint32_t *>(s);
+    int2 *dp = reinterpret_cast<int2 *>(d);
+    ParallelFor(pairs, [&](uint32_t i) {
+      uint32_t bits = sp[i];
+      int32_t lo = static_cast<int32_t>(BF16ToF32(static_cast<uint16_t>(bits)));
+      int32_t hi = static_cast<int32_t>(BF16ToF32(static_cast<uint16_t>(bits >> 16)));
+      dp[i] = make_int2(lo, hi);
+    });
+    if ((count & 1u) != 0 && threadIdx.x == 0) {
+      d[count - 1] = conv(s[count - 1]);
+    }
+    return;
+  }
+  if constexpr (SameType<DstTag, F16Tag>::value && SameType<SrcTag, BoolTag>::value) {
+    const uint16_t *sp = reinterpret_cast<const uint16_t *>(s);
+    uint32_t *dp = reinterpret_cast<uint32_t *>(d);
+    ParallelFor(pairs, [&](uint32_t i) {
+      uint16_t b = sp[i];
+      uint32_t lo = (b & 0x00ffu) != 0 ? 0x3c00u : 0u;
+      uint32_t hi = (b & 0xff00u) != 0 ? 0x3c00u : 0u;
+      dp[i] = lo | (hi << 16);
+    });
+    if ((count & 1u) != 0 && threadIdx.x == 0) {
+      d[count - 1] = conv(s[count - 1]);
+    }
+    return;
+  }
+  if constexpr (SameType<DstTag, I32Tag>::value && SameType<SrcTag, F32Tag>::value) {
+    const float2 *sp = reinterpret_cast<const float2 *>(s);
+    int2 *dp = reinterpret_cast<int2 *>(d);
+    ParallelFor(pairs, [&](uint32_t i) {
+      float2 v = sp[i];
+      dp[i] = make_int2(static_cast<int32_t>(v.x), static_cast<int32_t>(v.y));
+    });
+    if ((count & 1u) != 0 && threadIdx.x == 0) {
+      d[count - 1] = conv(s[count - 1]);
+    }
+    return;
+  }
+  if constexpr (SameType<DstTag, F32Tag>::value && SameType<SrcTag, I32Tag>::value) {
+    const int2 *sp = reinterpret_cast<const int2 *>(s);
+    float2 *dp = reinterpret_cast<float2 *>(d);
+    ParallelFor(pairs, [&](uint32_t i) {
+      int2 v = sp[i];
+      dp[i] = make_float2(static_cast<float>(v.x), static_cast<float>(v.y));
+    });
+    if ((count & 1u) != 0 && threadIdx.x == 0) {
+      d[count - 1] = conv(s[count - 1]);
+    }
     return;
   }
   ParallelFor(count, [&](uint32_t i) { d[i] = conv(s[i]); });
@@ -1119,16 +1306,58 @@ __device__ __forceinline__ void CopyUbToGm(VmCtx &ctx, uint8_t *dst, uint32_t xn
 }
 
 template <typename T>
-__device__ __forceinline__ void BroadcastS(VmCtx &ctx, uint32_t xd, uint32_t count, T scalar) {
-  T *d = UBPtr<T>(ctx, xd);
-  ParallelFor(count, [&](uint32_t i) { d[i] = scalar; });
+struct BroadcastPack {
+  static constexpr uint32_t kElems = sizeof(T) == 1 ? 4u : (sizeof(T) == 2 ? 2u : 1u);
+  static constexpr bool kPacked = kElems > 1;
+  __device__ __forceinline__ static uint32_t splat(T value) {
+    if constexpr (sizeof(T) == 1) {
+      return static_cast<uint32_t>(value) * 0x01010101u;
+    } else if constexpr (sizeof(T) == 2) {
+      uint32_t bits = static_cast<uint32_t>(value);
+      return bits | (bits << 16);
+    } else {
+      return static_cast<uint32_t>(value);
+    }
+  }
+};
+
+template <typename T>
+__device__ __forceinline__ void BroadcastFillParallel(T *dst, uint32_t count, T value) {
+  if constexpr (BroadcastPack<T>::kPacked) {
+    constexpr uint32_t kElems = BroadcastPack<T>::kElems;
+    if ((count % kElems) == 0 && (reinterpret_cast<uintptr_t>(dst) & 3u) == 0 && count / kElems >= blockDim.x) {
+      uint32_t *dp = reinterpret_cast<uint32_t *>(dst);
+      uint32_t word = BroadcastPack<T>::splat(value);
+      ParallelFor(count / kElems, [&](uint32_t i) { dp[i] = word; });
+      return;
+    }
+  }
+  ParallelFor(count, [&](uint32_t i) { dst[i] = value; });
 }
 
 template <typename T>
-__device__ __forceinline__ void FillSerial(T *d, uint32_t count, T value) {
-  for (uint32_t i = 0; i < count; ++i) {
-    d[i] = value;
+__device__ __forceinline__ void BroadcastFillSerial(T *dst, uint32_t count, T value) {
+  if constexpr (BroadcastPack<T>::kPacked) {
+    constexpr uint32_t kElems = BroadcastPack<T>::kElems;
+    if ((count % kElems) == 0 && (reinterpret_cast<uintptr_t>(dst) & 3u) == 0) {
+      uint32_t *dp = reinterpret_cast<uint32_t *>(dst);
+      uint32_t word = BroadcastPack<T>::splat(value);
+      uint32_t words = count / kElems;
+      for (uint32_t i = 0; i < words; ++i) {
+        dp[i] = word;
+      }
+      return;
+    }
   }
+  for (uint32_t i = 0; i < count; ++i) {
+    dst[i] = value;
+  }
+}
+
+template <typename T>
+__device__ __forceinline__ void BroadcastS(VmCtx &ctx, uint32_t xd, uint32_t count, T scalar) {
+  T *d = UBPtr<T>(ctx, xd);
+  BroadcastFillParallel(d, count, scalar);
 }
 
 template <typename T>
@@ -1143,6 +1372,21 @@ __device__ __forceinline__ void BroadcastX(VmCtx &ctx, uint32_t xd, uint32_t xn,
   }
   uint32_t groups = iter_num * lead_num;
   if (count >= blockDim.x) {
+    if constexpr (BroadcastPack<T>::kPacked) {
+      constexpr uint32_t kElems = BroadcastPack<T>::kElems;
+      if ((count % kElems) == 0 && (reinterpret_cast<uintptr_t>(d) & 3u) == 0 && count / kElems >= blockDim.x) {
+        for (uint32_t i = 0; i < iter_num; ++i) {
+          const T *src_row = s + i * src_stride;
+          T *dst_row = d + i * lead_num * count;
+          for (uint32_t j = 0; j < lead_num; ++j) {
+            uint32_t *dp = reinterpret_cast<uint32_t *>(dst_row + j * count);
+            uint32_t word = BroadcastPack<T>::splat(src_row[j]);
+            ParallelFor(count / kElems, [&](uint32_t k) { dp[k] = word; });
+          }
+        }
+        return;
+      }
+    }
     for (uint32_t i = 0; i < iter_num; ++i) {
       const T *src_row = s + i * src_stride;
       T *dst_row = d + i * lead_num * count;
@@ -1156,10 +1400,25 @@ __device__ __forceinline__ void BroadcastX(VmCtx &ctx, uint32_t xd, uint32_t xn,
     ParallelFor(groups, [&](uint32_t g) {
       uint32_t i = g / lead_num;
       uint32_t j = g - i * lead_num;
-      FillSerial(d + (i * lead_num + j) * count, count, s[i * src_stride + j]);
+      BroadcastFillSerial(d + (i * lead_num + j) * count, count, s[i * src_stride + j]);
     });
   } else {
     uint32_t row = lead_num * count;
+    if constexpr (BroadcastPack<T>::kPacked) {
+      constexpr uint32_t kElems = BroadcastPack<T>::kElems;
+      if ((count % kElems) == 0 && (reinterpret_cast<uintptr_t>(d) & 3u) == 0 &&
+          dst_elems / kElems >= blockDim.x) {
+        uint32_t *dp = reinterpret_cast<uint32_t *>(d);
+        ParallelFor(dst_elems / kElems, [&](uint32_t t) {
+          uint32_t idx = t * kElems;
+          uint32_t i = idx / row;
+          uint32_t rem = idx - i * row;
+          uint32_t j = rem / count;
+          dp[t] = BroadcastPack<T>::splat(s[i * src_stride + j]);
+        });
+        return;
+      }
+    }
     ParallelFor(dst_elems, [&](uint32_t idx) {
       uint32_t i = idx / row;
       uint32_t rem = idx - i * row;
@@ -1241,6 +1500,145 @@ __device__ __forceinline__ void LoadOp(VmCtx &ctx, uint64_t *pc, uint64_t head, 
   CopyGmToUb(ctx, xn, src, body_iter, iter_size, 0, pad_size >> 5);
 }
 
+__device__ __forceinline__ void ViewLoopOffsets(const uint64_t *loops, uint32_t outer, uint64_t &src_off,
+                                               uint64_t &dst_off) {
+  for (uint32_t i = 0; outer != 0; ++i) {
+    uint64_t size, ds, ss;
+    vViewLoad::DecodeLoop(loops[i], size, ds, ss);
+    uint64_t coord = outer % size;
+    src_off += coord * ss;
+    dst_off += coord * ds;
+    outer /= size;
+  }
+}
+
+template <typename T>
+__device__ __forceinline__ void LoadViewXCopyTyped(VmCtx &ctx, const vViewLoadX &op, const uint8_t *src,
+                                                   const uint64_t *loops, uint32_t width, uint32_t count) {
+  constexpr uint32_t kBytes = sizeof(T);
+  uint8_t *dst_base = UBPtr<uint8_t>(ctx, NarrowU32(op.xd));
+  const uint64_t iter_stride = op.iter_stride;
+  ParallelFor(count, [&](uint32_t index) {
+    uint32_t outer = index / width;
+    uint32_t column = index - outer * width;
+    uint64_t src_off = static_cast<uint64_t>(column) * iter_stride;
+    uint64_t dst_off = static_cast<uint64_t>(column) * kBytes;
+    ViewLoopOffsets(loops, outer, src_off, dst_off);
+    const uint8_t *in = src + src_off;
+    uint8_t *out = dst_base + dst_off;
+    if constexpr (kBytes == 1) {
+      *out = *in;
+    } else if (((reinterpret_cast<uintptr_t>(in) | reinterpret_cast<uintptr_t>(out)) & (kBytes - 1u)) == 0) {
+      *reinterpret_cast<T *>(out) = *reinterpret_cast<const T *>(in);
+    } else {
+      for (uint32_t b = 0; b < kBytes; ++b) {
+        out[b] = in[b];
+      }
+    }
+  });
+}
+
+template <typename T>
+__device__ __forceinline__ void LoadViewXCopyOne(const uint8_t *in, uint8_t *out) {
+  constexpr uint32_t kBytes = sizeof(T);
+  if constexpr (kBytes == 1) {
+    *out = *in;
+  } else if (((reinterpret_cast<uintptr_t>(in) | reinterpret_cast<uintptr_t>(out)) & (kBytes - 1u)) == 0) {
+    *reinterpret_cast<T *>(out) = *reinterpret_cast<const T *>(in);
+  } else {
+    for (uint32_t b = 0; b < kBytes; ++b) {
+      out[b] = in[b];
+    }
+  }
+}
+
+template <typename T, uint32_t kElems>
+__device__ __forceinline__ void LoadViewXCopyPacked(VmCtx &ctx, const vViewLoadX &op, const uint8_t *src,
+                                                    const uint64_t *loops, uint32_t width, uint32_t count) {
+  if (count == 0 || width == 0) {
+    return;
+  }
+  constexpr uint32_t kBytes = sizeof(T);
+  uint8_t *dst_base = UBPtr<uint8_t>(ctx, NarrowU32(op.xd));
+  const uint64_t iter_stride = op.iter_stride;
+  const uint32_t rows = count / width;
+  const uint32_t groups_per_row = width / kElems;
+  const uint32_t tail = width - groups_per_row * kElems;
+  if (groups_per_row != 0) {
+    ParallelFor(rows * groups_per_row, [&](uint32_t g) {
+      uint32_t row = g / groups_per_row;
+      uint32_t p = g - row * groups_per_row;
+      uint32_t column = p * kElems;
+      uint64_t src_off = static_cast<uint64_t>(column) * iter_stride;
+      uint64_t dst_off = static_cast<uint64_t>(column) * kBytes;
+      ViewLoopOffsets(loops, row, src_off, dst_off);
+      const uint8_t *in = src + src_off;
+      uint8_t *out = dst_base + dst_off;
+      if ((reinterpret_cast<uintptr_t>(out) & 3u) == 0 && (reinterpret_cast<uintptr_t>(in) & 3u) == 0 &&
+          iter_stride == kBytes) {
+        *reinterpret_cast<uint32_t *>(out) = *reinterpret_cast<const uint32_t *>(in);
+        return;
+      }
+      bool packed_ok = (reinterpret_cast<uintptr_t>(out) & 3u) == 0;
+      uint32_t packed = 0;
+      if (packed_ok) {
+        if constexpr (kBytes == 1) {
+          for (uint32_t e = 0; e < kElems; ++e) {
+            packed |= static_cast<uint32_t>(in[e * iter_stride]) << (8u * e);
+          }
+        } else {
+          for (uint32_t e = 0; e < kElems; ++e) {
+            const uint8_t *pe = in + static_cast<uint64_t>(e) * iter_stride;
+            if ((reinterpret_cast<uintptr_t>(pe) & 1u) != 0) {
+              packed_ok = false;
+              break;
+            }
+            packed |= static_cast<uint32_t>(*reinterpret_cast<const uint16_t *>(pe)) << (16u * e);
+          }
+        }
+      }
+      if (packed_ok) {
+        *reinterpret_cast<uint32_t *>(out) = packed;
+      } else {
+        for (uint32_t e = 0; e < kElems; ++e) {
+          const uint8_t *pe = in + static_cast<uint64_t>(e) * iter_stride;
+          LoadViewXCopyOne<T>(pe, out + e * kBytes);
+        }
+      }
+    });
+  }
+  if (tail != 0) {
+    ParallelFor(rows * tail, [&](uint32_t t) {
+      uint32_t row = t / tail;
+      uint32_t e = t - row * tail;
+      uint32_t column = groups_per_row * kElems + e;
+      uint64_t src_off = static_cast<uint64_t>(column) * iter_stride;
+      uint64_t dst_off = static_cast<uint64_t>(column) * kBytes;
+      ViewLoopOffsets(loops, row, src_off, dst_off);
+      LoadViewXCopyOne<T>(src + src_off, dst_base + dst_off);
+    });
+  }
+}
+
+__device__ void LoadViewXCopyGeneric(VmCtx &ctx, const vViewLoadX &op, const uint8_t *src, const uint64_t *loops,
+                                     uint32_t width, uint32_t count) {
+  uint8_t *dst_base = UBPtr<uint8_t>(ctx, NarrowU32(op.xd));
+  const uint64_t type_size = op.type_size;
+  const uint64_t iter_stride = op.iter_stride;
+  ParallelFor(count, [&](uint32_t index) {
+    uint32_t outer = index / width;
+    uint32_t column = index - outer * width;
+    uint64_t src_off = static_cast<uint64_t>(column) * iter_stride;
+    uint64_t dst_off = static_cast<uint64_t>(column) * type_size;
+    ViewLoopOffsets(loops, outer, src_off, dst_off);
+    const uint8_t *in = src + src_off;
+    uint8_t *out = dst_base + dst_off;
+    for (uint32_t b = 0; b < type_size; ++b) {
+      out[b] = in[b];
+    }
+  });
+}
+
 __device__ void LoadViewX(VmCtx &ctx, uint64_t *pc, uint64_t head, uint32_t tile_idx, bool is_last) {
   vViewLoadX op;
   vViewLoadX::Decode(pc, head, op);
@@ -1259,21 +1657,23 @@ __device__ void LoadViewX(VmCtx &ctx, uint64_t *pc, uint64_t head, uint32_t tile
     vViewLoad::DecodeLoop(loops[i], size, ds, ss);
     count *= is_last && i + 1 == op.loop_depth ? op.tail_size : size;
   }
-  ParallelFor(count, [&](uint32_t index) {
-    auto outer = index / width;
-    uint32_t column = index % width;
-    auto in = src + column * op.iter_stride;
-    auto out = ctx.ub + op.xd + column * op.type_size;
-    for (uint32_t i = 0; outer; ++i) {
-      uint64_t size, ds, ss;
-      vViewLoad::DecodeLoop(loops[i], size, ds, ss);
-      auto coord = outer % size;
-      in += coord * ss;
-      out += coord * ds;
-      outer /= size;
-    }
-    for (uint32_t b = 0; b < op.type_size; ++b) out[b] = in[b];
-  });
+  switch (NarrowU32(op.type_size)) {
+    case 1:
+      LoadViewXCopyPacked<uint8_t, 4>(ctx, op, src, loops, width, count);
+      break;
+    case 2:
+      LoadViewXCopyPacked<uint16_t, 2>(ctx, op, src, loops, width, count);
+      break;
+    case 4:
+      LoadViewXCopyTyped<uint32_t>(ctx, op, src, loops, width, count);
+      break;
+    case 8:
+      LoadViewXCopyTyped<uint64_t>(ctx, op, src, loops, width, count);
+      break;
+    default:
+      LoadViewXCopyGeneric(ctx, op, src, loops, width, count);
+      break;
+  }
 }
 
 __device__ __forceinline__ void StoreOp(VmCtx &ctx, uint64_t *pc, uint64_t head, uint32_t tile_idx, bool is_last) {
@@ -1334,6 +1734,47 @@ __device__ __forceinline__ void ClearPadOp(VmCtx &ctx, uint64_t *pc, uint64_t he
   });
 }
 
+__device__ __noinline__ void ReduceSumXSmall(VmCtx &ctx, const vReduceX &op, uint32_t red_size,
+                                             uint32_t dup_block, uint32_t dst_stride, uint32_t src_stride,
+                                             uint32_t group_count) {
+  float *xd = UBPtr<float>(ctx, NarrowU32(op.xd));
+  const float *xn = UBCPtr<float>(ctx, NarrowU32(op.xn));
+  if (red_size == 1) {
+    ParallelFor(group_count, [&](uint32_t idx) {
+      uint32_t k = idx / dup_block;
+      uint32_t i = idx - k * dup_block;
+      xd[k * dst_stride + i] = xn[k * src_stride + i];
+    });
+    return;
+  }
+  const bool rotate = red_size >= 8 && (red_size & (red_size - 1u)) == 0;
+  if (!rotate) {
+    ParallelFor(group_count, [&](uint32_t idx) {
+      uint32_t k = idx / dup_block;
+      uint32_t i = idx - k * dup_block;
+      const float *src = xn + k * src_stride + i * red_size;
+      double sum = 0.0;
+      for (uint32_t j = 0; j < red_size; ++j) {
+        sum += static_cast<double>(src[j]);
+      }
+      xd[k * dst_stride + i] = static_cast<float>(sum);
+    });
+    return;
+  }
+  const uint32_t mask = red_size - 1u;
+  ParallelFor(group_count, [&](uint32_t idx) {
+    uint32_t k = idx / dup_block;
+    uint32_t i = idx - k * dup_block;
+    const float *src = xn + k * src_stride + i * red_size;
+    const uint32_t start = idx & mask;
+    double sum = 0.0;
+    for (uint32_t t = 0; t < red_size; ++t) {
+      sum += static_cast<double>(src[(start + t) & mask]);
+    }
+    xd[k * dst_stride + i] = static_cast<float>(sum);
+  });
+}
+
 __device__ __forceinline__ void ReduceSumXOp(VmCtx &ctx, uint64_t *pc, uint64_t head, bool is_last) {
   vReduceX op;
   vReduceX::Decode(pc, head, op);
@@ -1351,7 +1792,11 @@ __device__ __forceinline__ void ReduceSumXOp(VmCtx &ctx, uint64_t *pc, uint64_t 
   uint32_t src_stride = red_size * dup_block;
   uint32_t iter_count = dup_size / dup_block;
   uint32_t group_count = iter_count * dup_block;
-  if (group_count == 1 && red_size >= 64) {
+  if (red_size < 64) {
+    ReduceSumXSmall(ctx, op, red_size, dup_block, dst_stride, src_stride, group_count);
+    return;
+  }
+  if (group_count == 1) {
     double sum = 0.0;
     for (uint32_t j = threadIdx.x; j < red_size; j += blockDim.x) {
       sum += static_cast<double>(xn[j]);
@@ -1364,34 +1809,21 @@ __device__ __forceinline__ void ReduceSumXOp(VmCtx &ctx, uint64_t *pc, uint64_t 
     return;
   }
   uint32_t warp_count = (blockDim.x + 31u) >> 5;
-  if (group_count > 1 && red_size >= 64) {
-    uint32_t warp = threadIdx.x >> 5;
-    uint32_t lane = threadIdx.x & 31u;
-    for (uint32_t idx = warp; idx < group_count; idx += warp_count) {
-      uint32_t k = idx / dup_block;
-      uint32_t i = idx - k * dup_block;
-      const float *src = xn + k * src_stride + i * red_size;
-      double sum = 0.0;
-      for (uint32_t j = lane; j < red_size; j += 32u) {
-        sum += static_cast<double>(src[j]);
-      }
-      sum = WarpReduceSum(sum);
-      if (lane == 0) {
-        xd[k * dst_stride + i] = static_cast<float>(sum);
-      }
-    }
-    return;
-  }
-  ParallelFor(group_count, [&](uint32_t idx) {
+  uint32_t warp = threadIdx.x >> 5;
+  uint32_t lane = threadIdx.x & 31u;
+  for (uint32_t idx = warp; idx < group_count; idx += warp_count) {
     uint32_t k = idx / dup_block;
     uint32_t i = idx - k * dup_block;
     const float *src = xn + k * src_stride + i * red_size;
     double sum = 0.0;
-    for (uint32_t j = 0; j < red_size; ++j) {
+    for (uint32_t j = lane; j < red_size; j += 32u) {
       sum += static_cast<double>(src[j]);
     }
-    xd[k * dst_stride + i] = static_cast<float>(sum);
-  });
+    sum = WarpReduceSum(sum);
+    if (lane == 0) {
+      xd[k * dst_stride + i] = static_cast<float>(sum);
+    }
+  }
 }
 
 __device__ __forceinline__ void ReduceSumYOp(VmCtx &ctx, uint64_t *pc, uint64_t head, bool is_last) {
