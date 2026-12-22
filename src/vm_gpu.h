@@ -205,9 +205,10 @@ struct SysConfig {
 
 int InitVM(int dev_id, SysConfig &conf);
 uint64_t SelectBlockThread(uint64_t op_num, uint64_t tile_num, uint64_t tile_size, uint32_t shared_bytes);
-uint32_t SelectPwThreadLanes(uint64_t elements, uint32_t insn_num, uint32_t mem_ops, uint32_t max_lane);
+uint32_t SelectPwThreadLanes(uint64_t elements, uint32_t insn_num, uint32_t mem_ops, uint32_t max_lane,
+                             uint32_t elems_per_lane);
 int LaunchTranspose(const vTransposeProgram &program, uint32_t block_dim, uint32_t threads, void *stream);
-int LaunchPointwise(const vPwProgram &program, uint32_t block_dim, uint32_t threads, uint32_t lanes, void *stream);
+int LaunchPointwise(const vPwProgram &program, uint32_t block_dim, uint32_t threads, void *stream);
 int LaunchVM(const VmParam &param, uint32_t block_dim, uint32_t threads, uint32_t shared_bytes, void *stream);
 }  // namespace dvm::gpu
 

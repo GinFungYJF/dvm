@@ -356,14 +356,6 @@ __device__ __forceinline__ uint16_t AbsLaneF16(uint16_t v) {
   return a;
 }
 
-__device__ __forceinline__ uint16_t AbsLaneBF16(uint16_t v) {
-  uint16_t a = static_cast<uint16_t>(v & 0x7fffu);
-  if ((a & 0x7f80u) == 0x7f80u && (a & 0x007fu) != 0) {
-    return 0x7fc0u;
-  }
-  return a;
-}
-
 __device__ __forceinline__ uint32_t IsFiniteLaneF16(uint32_t lane) {
   return (lane & 0x7c00u) != 0x7c00u ? 0x3c00u : 0u;
 }
@@ -428,14 +420,6 @@ struct DivOp {
     float2 x = PackedToFloat2(a), y = PackedToFloat2(b);
     return PackedFromFloat2(x.x / y.x, x.y / y.y);
   }
-  __device__ __forceinline__ Bf16x2 operator()(Bf16x2 a, Bf16x2 b) const {
-#if defined(__CUDA_ARCH__) && __CUDA_ARCH__ >= 800
-    return Bf16x2FromNative(__h2div(Bf16x2ToNative(a), Bf16x2ToNative(b)));
-#else
-    float2 x = PackedToFloat2(a), y = PackedToFloat2(b);
-    return PackedFromFloat2Bf16(x.x / y.x, x.y / y.y);
-#endif
-  }
 };
 struct MinOp {
   template <typename T>
@@ -474,14 +458,6 @@ struct DivLeftOp {
     float2 x = PackedToFloat2(a), y = PackedToFloat2(b);
     return PackedFromFloat2(y.x / x.x, y.y / x.y);
   }
-  __device__ __forceinline__ Bf16x2 operator()(Bf16x2 a, Bf16x2 b) const {
-#if defined(__CUDA_ARCH__) && __CUDA_ARCH__ >= 800
-    return Bf16x2FromNative(__h2div(Bf16x2ToNative(b), Bf16x2ToNative(a)));
-#else
-    float2 x = PackedToFloat2(a), y = PackedToFloat2(b);
-    return PackedFromFloat2Bf16(y.x / x.x, y.y / x.y);
-#endif
-  }
 };
 struct AndOp {
   template <typename T>
@@ -502,14 +478,6 @@ struct PowOp {
 struct SqrtOp {
   __device__ __forceinline__ float operator()(float a) const { return sqrtf(a); }
   __device__ __forceinline__ __half2 operator()(__half2 a) const { return h2sqrt(a); }
-  __device__ __forceinline__ Bf16x2 operator()(Bf16x2 a) const {
-#if defined(__CUDA_ARCH__) && __CUDA_ARCH__ >= 800
-    return Bf16x2FromNative(h2sqrt(Bf16x2ToNative(a)));
-#else
-    float2 f = PackedToFloat2(a);
-    return PackedFromFloat2Bf16(sqrtf(f.x), sqrtf(f.y));
-#endif
-  }
 };
 struct AbsFOp {
   __device__ __forceinline__ float operator()(float a) const { return fabsf(a); }
@@ -518,11 +486,6 @@ struct AbsFOp {
     uint32_t lo = AbsLaneF16(static_cast<uint16_t>(bits));
     uint32_t hi = AbsLaneF16(static_cast<uint16_t>(bits >> 16));
     return Half2FromBits(lo | (hi << 16));
-  }
-  __device__ __forceinline__ Bf16x2 operator()(Bf16x2 a) const {
-    uint32_t lo = AbsLaneBF16(static_cast<uint16_t>(a.bits));
-    uint32_t hi = AbsLaneBF16(static_cast<uint16_t>(a.bits >> 16));
-    return Bf16x2{lo | (hi << 16)};
   }
 };
 struct AbsIOp {
@@ -533,26 +496,10 @@ struct AbsIOp {
 struct LogOp {
   __device__ __forceinline__ float operator()(float a) const { return logf(a); }
   __device__ __forceinline__ __half2 operator()(__half2 a) const { return h2log(a); }
-  __device__ __forceinline__ Bf16x2 operator()(Bf16x2 a) const {
-#if defined(__CUDA_ARCH__) && __CUDA_ARCH__ >= 800
-    return Bf16x2FromNative(h2log(Bf16x2ToNative(a)));
-#else
-    float2 f = PackedToFloat2(a);
-    return PackedFromFloat2Bf16(logf(f.x), logf(f.y));
-#endif
-  }
 };
 struct ExpOp {
   __device__ __forceinline__ float operator()(float a) const { return expf(a); }
   __device__ __forceinline__ __half2 operator()(__half2 a) const { return h2exp(a); }
-  __device__ __forceinline__ Bf16x2 operator()(Bf16x2 a) const {
-#if defined(__CUDA_ARCH__) && __CUDA_ARCH__ >= 800
-    return Bf16x2FromNative(h2exp(Bf16x2ToNative(a)));
-#else
-    float2 f = PackedToFloat2(a);
-    return PackedFromFloat2Bf16(expf(f.x), expf(f.y));
-#endif
-  }
 };
 struct TanhOp {
   __device__ __forceinline__ float operator()(float a) const { return tanhf(a); }
@@ -578,47 +525,15 @@ struct SigmoidOp {
 };
 struct RoundOp {
   __device__ __forceinline__ float operator()(float a) const { return nearbyintf(a); }
-  __device__ __forceinline__ __half2 operator()(__half2 a) const {
-    float2 f = PackedToFloat2(a);
-    return PackedFromFloat2(nearbyintf(f.x), nearbyintf(f.y));
-  }
-  __device__ __forceinline__ Bf16x2 operator()(Bf16x2 a) const {
-    float2 f = PackedToFloat2(a);
-    return PackedFromFloat2Bf16(nearbyintf(f.x), nearbyintf(f.y));
-  }
 };
 struct FloorOp {
   __device__ __forceinline__ float operator()(float a) const { return floorf(a); }
-  __device__ __forceinline__ __half2 operator()(__half2 a) const {
-    float2 f = PackedToFloat2(a);
-    return PackedFromFloat2(floorf(f.x), floorf(f.y));
-  }
-  __device__ __forceinline__ Bf16x2 operator()(Bf16x2 a) const {
-    float2 f = PackedToFloat2(a);
-    return PackedFromFloat2Bf16(floorf(f.x), floorf(f.y));
-  }
 };
 struct CeilOp {
   __device__ __forceinline__ float operator()(float a) const { return ceilf(a); }
-  __device__ __forceinline__ __half2 operator()(__half2 a) const {
-    float2 f = PackedToFloat2(a);
-    return PackedFromFloat2(ceilf(f.x), ceilf(f.y));
-  }
-  __device__ __forceinline__ Bf16x2 operator()(Bf16x2 a) const {
-    float2 f = PackedToFloat2(a);
-    return PackedFromFloat2Bf16(ceilf(f.x), ceilf(f.y));
-  }
 };
 struct TruncOp {
   __device__ __forceinline__ float operator()(float a) const { return truncf(a); }
-  __device__ __forceinline__ __half2 operator()(__half2 a) const {
-    float2 f = PackedToFloat2(a);
-    return PackedFromFloat2(truncf(f.x), truncf(f.y));
-  }
-  __device__ __forceinline__ Bf16x2 operator()(Bf16x2 a) const {
-    float2 f = PackedToFloat2(a);
-    return PackedFromFloat2Bf16(truncf(f.x), truncf(f.y));
-  }
 };
 struct IsFiniteOp {
   __device__ __forceinline__ float operator()(float a) const { return isfinite(a) ? 1.0f : 0.0f; }
@@ -2149,236 +2064,214 @@ __device__ __forceinline__ void RunOp(VmCtx &ctx, uint64_t *pc, uint64_t head, u
       break;
   }
 }
+}  // namespace
+
+template <typename Value>
+struct PwRegisters;
 
 template <uint32_t Lanes>
 struct alignas(Lanes * sizeof(float)) PointwiseValues {
+  using Tag = F32Tag;
+  using Registers = PwRegisters<PointwiseValues<Lanes>>;
+  static constexpr uint32_t kLanes = Lanes;
+  static constexpr uint32_t kElements = Lanes;
+
   float v[Lanes];
-};
 
-template <uint32_t Lanes>
-__device__ __forceinline__ PointwiseValues<Lanes> Splat(float scalar) {
-  PointwiseValues<Lanes> result;
+  __device__ __forceinline__ static PointwiseValues Splat(float scalar) {
+    PointwiseValues result;
 #pragma unroll
-  for (uint32_t i = 0; i < Lanes; ++i) result.v[i] = scalar;
-  return result;
-}
-
-template <uint32_t Lanes>
-__device__ __forceinline__ PointwiseValues<Lanes> LoadPointwiseAligned(const vPwAccess &op, uint32_t index) {
-  auto base = reinterpret_cast<const float *>(op.gm);
-  switch (op.acc_type) {
-    case vPwAccess::kAccDense:
-      return *reinterpret_cast<const PointwiseValues<Lanes> *>(base + index);
-    case vPwAccess::kAccBroadcastX:
-      return Splat<Lanes>(base[index / op.br0]);
-    case vPwAccess::kAccBroadcastY:
-      return *reinterpret_cast<const PointwiseValues<Lanes> *>(base + index % op.br0);
-    case vPwAccess::kAccBroadcastM: {
-      const uint32_t inner = op.br0;
-      const uint32_t block = inner * op.br1;
-      const uint32_t outer = index / block;
-      return *reinterpret_cast<const PointwiseValues<Lanes> *>(base + outer * inner + index % inner);
-    }
-    case vPwAccess::kAccBroadcastAll:
-      return Splat<Lanes>(base[0]);
-    default:
-      __builtin_unreachable();
+    for (uint32_t i = 0; i < Lanes; ++i) result.v[i] = scalar;
+    return result;
   }
-}
 
-template <uint32_t Lanes>
-__device__ __forceinline__ PointwiseValues<Lanes> LoadPointwiseUnaligned(const vPwAccess &op, uint32_t index,
-                                                                        uint32_t remaining) {
-  auto base = reinterpret_cast<const float *>(op.gm);
-  PointwiseValues<Lanes> result{};
-  switch (op.acc_type) {
-    case vPwAccess::kAccDense:
-#pragma unroll
-      for (uint32_t i = 0; i < Lanes; ++i) {
-        if (i < remaining) result.v[i] = base[index + i];
+  __device__ __forceinline__ static PointwiseValues SplatBroadcast(uint32_t bits) {
+    return Splat(__uint_as_float(bits));
+  }
+
+  __device__ __forceinline__ static PointwiseValues LoadAligned(const vPwAccess &op, uint32_t index) {
+    auto base = reinterpret_cast<const float *>(op.gm);
+    switch (op.acc_type) {
+      case vPwAccess::kAccDense:
+        return *reinterpret_cast<const PointwiseValues *>(base + index);
+      case vPwAccess::kAccBroadcastX:
+        return Splat(base[index / op.br0]);
+      case vPwAccess::kAccBroadcastY:
+        return *reinterpret_cast<const PointwiseValues *>(base + index % op.br0);
+      case vPwAccess::kAccBroadcastM: {
+        const uint32_t inner = op.br0;
+        const uint32_t block = inner * op.br1;
+        const uint32_t outer = index / block;
+        return *reinterpret_cast<const PointwiseValues *>(base + outer * inner + index % inner);
       }
-      return result;
-    case vPwAccess::kAccBroadcastX: {
-      uint32_t src = index / op.br0;
-      uint32_t pos = index - src * op.br0;
+      case vPwAccess::kAccBroadcastAll:
+        return Splat(base[0]);
+      default:
+        __builtin_unreachable();
+    }
+  }
+
+  __device__ __forceinline__ static PointwiseValues LoadUnaligned(const vPwAccess &op, uint32_t index,
+                                                                  uint32_t remaining) {
+    auto base = reinterpret_cast<const float *>(op.gm);
+    PointwiseValues result{};
+    switch (op.acc_type) {
+      case vPwAccess::kAccDense:
 #pragma unroll
-      for (uint32_t i = 0; i < Lanes; ++i) {
-        if (i < remaining) result.v[i] = base[src];
-        if (++pos == op.br0) {
-          ++src;
-          pos = 0;
+        for (uint32_t i = 0; i < kElements; ++i) {
+          if (i < remaining) result.v[i] = base[index + i];
         }
-      }
-      return result;
-    }
-    case vPwAccess::kAccBroadcastY: {
-      uint32_t src = index % op.br0;
+        return result;
+      case vPwAccess::kAccBroadcastX: {
+        uint32_t src = index / op.br0;
+        uint32_t pos = index - src * op.br0;
 #pragma unroll
-      for (uint32_t i = 0; i < Lanes; ++i) {
-        if (i < remaining) result.v[i] = base[src];
-        if (++src == op.br0) src = 0;
+        for (uint32_t i = 0; i < kElements; ++i) {
+          if (i < remaining) result.v[i] = base[src];
+          if (++pos == op.br0) {
+            ++src;
+            pos = 0;
+          }
+        }
+        return result;
       }
-      return result;
-    }
-    case vPwAccess::kAccBroadcastM: {
-      const uint32_t inner = op.br0;
-      const uint32_t mid = op.br1;
-      const uint32_t block = inner * mid;
-      uint32_t outer = index / block;
-      const uint32_t rem = index - outer * block;
-      uint32_t mid_pos = rem / inner;
-      uint32_t inner_pos = rem - mid_pos * inner;
+      case vPwAccess::kAccBroadcastY: {
+        uint32_t src = index % op.br0;
 #pragma unroll
-      for (uint32_t i = 0; i < Lanes; ++i) {
-        if (i < remaining) result.v[i] = base[outer * inner + inner_pos];
-        if (++inner_pos == inner) {
-          inner_pos = 0;
-          if (++mid_pos == mid) {
-            mid_pos = 0;
+        for (uint32_t i = 0; i < kElements; ++i) {
+          if (i < remaining) result.v[i] = base[src];
+          if (++src == op.br0) src = 0;
+        }
+        return result;
+      }
+      case vPwAccess::kAccBroadcastM: {
+        const uint32_t inner = op.br0;
+        const uint32_t mid = op.br1;
+        const uint32_t block = inner * mid;
+        uint32_t outer = index / block;
+        const uint32_t rem = index - outer * block;
+        uint32_t mid_pos = rem / inner;
+        uint32_t inner_pos = rem - mid_pos * inner;
+#pragma unroll
+        for (uint32_t i = 0; i < kElements; ++i) {
+          if (i < remaining) result.v[i] = base[outer * inner + inner_pos];
+          if (++inner_pos == inner) {
+            inner_pos = 0;
+            if (++mid_pos == mid) {
+              mid_pos = 0;
+              ++outer;
+            }
+          }
+        }
+        return result;
+      }
+      case vPwAccess::kAccBroadcastAll:
+        return Splat(base[0]);
+      default:
+        __builtin_unreachable();
+    }
+  }
+
+  __device__ __forceinline__ void StoreAligned(const vPwAccess &op, uint32_t index) const {
+    auto base = reinterpret_cast<float *>(op.gm);
+    switch (op.acc_type) {
+      case vPwAccess::kAccDense:
+        *reinterpret_cast<PointwiseValues *>(base + index) = *this;
+        break;
+      case vPwAccess::kAccBroadcastX:
+        if (index % op.br0 == 0) base[index / op.br0] = v[0];
+        break;
+      case vPwAccess::kAccBroadcastY:
+        if (index / op.br0 == 0) {
+          *reinterpret_cast<PointwiseValues *>(base + index % op.br0) = *this;
+        }
+        break;
+      case vPwAccess::kAccBroadcastM: {
+        const uint32_t inner = op.br0;
+        const uint32_t mid = op.br1;
+        const uint32_t block = inner * mid;
+        const uint32_t outer = index / block;
+        const uint32_t inner_index = index / inner;
+        if (inner_index - outer * mid == 0) {
+          auto offset = outer * inner + (index - inner_index * inner);
+          *reinterpret_cast<PointwiseValues *>(base + offset) = *this;
+        }
+        break;
+      }
+      case vPwAccess::kAccBroadcastAll:
+        if (index == 0) base[0] = v[0];
+        break;
+      default:
+        __builtin_unreachable();
+    }
+  }
+
+  __device__ __forceinline__ void StoreUnaligned(const vPwAccess &op, uint32_t index, uint32_t remaining) const {
+    auto base = reinterpret_cast<float *>(op.gm);
+    switch (op.acc_type) {
+      case vPwAccess::kAccDense:
+#pragma unroll
+        for (uint32_t i = 0; i < kElements; ++i) {
+          if (i < remaining) base[index + i] = v[i];
+        }
+        break;
+      case vPwAccess::kAccBroadcastX: {
+        uint32_t src = index / op.br0;
+        uint32_t pos = index - src * op.br0;
+#pragma unroll
+        for (uint32_t i = 0; i < kElements; ++i) {
+          if (i < remaining && pos == 0) base[src] = v[i];
+          if (++pos == op.br0) {
+            pos = 0;
+            ++src;
+          }
+        }
+        break;
+      }
+      case vPwAccess::kAccBroadcastY: {
+        uint32_t outer = index / op.br0;
+        uint32_t pos = index - outer * op.br0;
+#pragma unroll
+        for (uint32_t i = 0; i < kElements; ++i) {
+          if (i < remaining && outer == 0) base[pos] = v[i];
+          if (++pos == op.br0) {
+            pos = 0;
             ++outer;
           }
         }
+        break;
       }
-      return result;
-    }
-    case vPwAccess::kAccBroadcastAll:
-      return Splat<Lanes>(base[0]);
-    default:
-      __builtin_unreachable();
-  }
-}
-
-template <uint32_t Lanes>
-__device__ __forceinline__ void StorePointwiseAligned(const vPwAccess &op, uint32_t index,
-                                                      PointwiseValues<Lanes> value) {
-  auto base = reinterpret_cast<float *>(op.gm);
-  switch (op.acc_type) {
-    case vPwAccess::kAccDense:
-      *reinterpret_cast<PointwiseValues<Lanes> *>(base + index) = value;
-      break;
-    case vPwAccess::kAccBroadcastX:
-      if (index % op.br0 == 0) base[index / op.br0] = value.v[0];
-      break;
-    case vPwAccess::kAccBroadcastY:
-      if (index / op.br0 == 0) {
-        *reinterpret_cast<PointwiseValues<Lanes> *>(base + index % op.br0) = value;
-      }
-      break;
-    case vPwAccess::kAccBroadcastM: {
-      const uint32_t inner = op.br0;
-      const uint32_t mid = op.br1;
-      const uint32_t block = inner * mid;
-      const uint32_t outer = index / block;
-      const uint32_t inner_index = index / inner;
-      if (inner_index - outer * mid == 0) {
-        auto offset = outer * inner + (index - inner_index * inner);
-        *reinterpret_cast<PointwiseValues<Lanes> *>(base + offset) = value;
-      }
-      break;
-    }
-    case vPwAccess::kAccBroadcastAll:
-      if (index == 0) base[0] = value.v[0];
-      break;
-    default:
-      __builtin_unreachable();
-  }
-}
-
-template <uint32_t Lanes>
-__device__ __forceinline__ void StorePointwiseUnaligned(const vPwAccess &op, uint32_t index,
-                                                        PointwiseValues<Lanes> value, uint32_t remaining) {
-  auto base = reinterpret_cast<float *>(op.gm);
-  switch (op.acc_type) {
-    case vPwAccess::kAccDense:
+      case vPwAccess::kAccBroadcastM: {
+        const uint32_t inner = op.br0;
+        const uint32_t mid = op.br1;
+        const uint32_t block = inner * mid;
+        uint32_t outer = index / block;
+        const uint32_t rem = index - outer * block;
+        uint32_t mid_pos = rem / inner;
+        uint32_t inner_pos = rem - mid_pos * inner;
 #pragma unroll
-      for (uint32_t i = 0; i < Lanes; ++i) {
-        if (i < remaining) base[index + i] = value.v[i];
-      }
-      break;
-    case vPwAccess::kAccBroadcastX: {
-      uint32_t src = index / op.br0;
-      uint32_t pos = index - src * op.br0;
-#pragma unroll
-      for (uint32_t i = 0; i < Lanes; ++i) {
-        if (i < remaining && pos == 0) base[src] = value.v[i];
-        if (++pos == op.br0) {
-          pos = 0;
-          ++src;
-        }
-      }
-      break;
-    }
-    case vPwAccess::kAccBroadcastY: {
-      uint32_t outer = index / op.br0;
-      uint32_t pos = index - outer * op.br0;
-#pragma unroll
-      for (uint32_t i = 0; i < Lanes; ++i) {
-        if (i < remaining && outer == 0) base[pos] = value.v[i];
-        if (++pos == op.br0) {
-          pos = 0;
-          ++outer;
-        }
-      }
-      break;
-    }
-    case vPwAccess::kAccBroadcastM: {
-      const uint32_t inner = op.br0;
-      const uint32_t mid = op.br1;
-      const uint32_t block = inner * mid;
-      uint32_t outer = index / block;
-      const uint32_t rem = index - outer * block;
-      uint32_t mid_pos = rem / inner;
-      uint32_t inner_pos = rem - mid_pos * inner;
-#pragma unroll
-      for (uint32_t i = 0; i < Lanes; ++i) {
-        if (i < remaining && mid_pos == 0) base[outer * inner + inner_pos] = value.v[i];
-        if (++inner_pos == inner) {
-          inner_pos = 0;
-          if (++mid_pos == mid) {
-            mid_pos = 0;
-            ++outer;
+        for (uint32_t i = 0; i < kElements; ++i) {
+          if (i < remaining && mid_pos == 0) base[outer * inner + inner_pos] = v[i];
+          if (++inner_pos == inner) {
+            inner_pos = 0;
+            if (++mid_pos == mid) {
+              mid_pos = 0;
+              ++outer;
+            }
           }
         }
+        break;
       }
-      break;
+      case vPwAccess::kAccBroadcastAll:
+        if (index == 0) base[0] = v[0];
+        break;
+      default:
+        __builtin_unreachable();
     }
-    case vPwAccess::kAccBroadcastAll:
-      if (index == 0) base[0] = value.v[0];
-      break;
-    default:
-      __builtin_unreachable();
   }
-}
-
-template <uint32_t Lanes>
-struct PwRegisters {
-  PointwiseValues<Lanes> slots[kPointwiseRegs];
 };
 
-constexpr uint32_t kPointwiseFastSlot = 0;
 
-template <uint32_t Lanes>
-__device__ __forceinline__ PointwiseValues<Lanes> ReadSlot(const PwRegisters<Lanes> &regs, uint32_t slot) {
-  if (slot == kPointwiseFastSlot) return regs.slots[kPointwiseFastSlot];
-#pragma unroll
-  for (uint32_t i = kPointwiseFastSlot + 1; i < kPointwiseRegs; ++i) {
-    if (slot == i) return regs.slots[i];
-  }
-  __builtin_unreachable();
-}
-
-template <uint32_t Lanes>
-__device__ __forceinline__ void WriteSlot(PwRegisters<Lanes> &regs, uint32_t slot,
-                                          PointwiseValues<Lanes> value) {
-  if (slot == kPointwiseFastSlot) {
-    regs.slots[kPointwiseFastSlot] = value;
-    return;
-  }
-#pragma unroll
-  for (uint32_t i = kPointwiseFastSlot + 1; i < kPointwiseRegs; ++i) {
-    if (slot == i) regs.slots[i] = value;
-  }
-}
 
 template <uint32_t Lanes, typename F>
 __device__ __forceinline__ PointwiseValues<Lanes> ApplyUnary(PointwiseValues<Lanes> value, F f) {
@@ -2396,89 +2289,412 @@ __device__ __forceinline__ PointwiseValues<Lanes> ApplyBinary(PointwiseValues<La
 }
 
 template <uint32_t Lanes, typename F>
-__device__ __forceinline__ void ExecuteUnary(bcodeptr_t pc, uint64_t head, PwRegisters<Lanes> &regs,
-                                             F f) {
-  vPwUnary op;
-  op.Decode(pc, head, op);
-  WriteSlot<Lanes>(regs, op.out_slot, ApplyUnary<Lanes>(ReadSlot<Lanes>(regs, op.in_slot), f));
+__device__ __forceinline__ PointwiseValues<Lanes> ApplyBinaryS(PointwiseValues<Lanes> a,
+                                                               uint32_t scalar_bits, F f) {
+  return ApplyBinary(a, PointwiseValues<Lanes>::Splat(__uint_as_float(scalar_bits)), f);
 }
 
 template <uint32_t Lanes, typename F>
-__device__ __forceinline__ void ExecuteBinary(bcodeptr_t pc, uint64_t head, PwRegisters<Lanes> &regs,
-                                              F f) {
-  vPwBinary op;
-  op.Decode(pc, head, op);
-  WriteSlot<Lanes>(regs, op.out_slot,
-                   ApplyBinary<Lanes>(ReadSlot<Lanes>(regs, op.lhs_slot),
-                                      ReadSlot<Lanes>(regs, op.rhs_slot), f));
+__device__ __forceinline__ PointwiseValues<Lanes> ApplyScalarBinary(uint32_t scalar_bits,
+                                                                    PointwiseValues<Lanes> b, F f) {
+  return ApplyBinary(PointwiseValues<Lanes>::Splat(__uint_as_float(scalar_bits)), b, f);
 }
 
-template <uint32_t Lanes, typename F>
-__device__ __forceinline__ void ExecuteBinaryS(bcodeptr_t pc, uint64_t head, PwRegisters<Lanes> &regs,
-                                               F f) {
-  vPwBinaryS op;
-  op.Decode(pc, head, op);
-  auto lhs = ReadSlot<Lanes>(regs, op.lhs_slot);
-  auto rhs = Splat<Lanes>(__uint_as_float(op.value));
-  WriteSlot<Lanes>(regs, op.out_slot, ApplyBinary<Lanes>(lhs, rhs, f));
-}
+template <typename DtypeTag, uint32_t Lanes>
+struct alignas(Lanes * sizeof(uint32_t)) Pw16Values {
+  using Tag = DtypeTag;
+  using Registers = PwRegisters<Pw16Values<DtypeTag, Lanes>>;
+  static constexpr uint32_t kLanes = Lanes;
+  static constexpr uint32_t kElements = Lanes * 2;
+  static_assert(Lanes > 0);
 
-template <uint32_t Lanes, typename F>
-__device__ __forceinline__ void ExecuteScalarBinary(bcodeptr_t pc, uint64_t head, PwRegisters<Lanes> &regs,
-                                               F f) {
-  vPwBinaryS op;
-  op.Decode(pc, head, op);
-  auto lhs = Splat<Lanes>(__uint_as_float(op.value));
-  auto rhs = ReadSlot<Lanes>(regs, op.lhs_slot);
-  WriteSlot<Lanes>(regs, op.out_slot, ApplyBinary<Lanes>(lhs, rhs, f));
-}
-}  // namespace
+  uint32_t w[Lanes];
 
-__device__ __forceinline__ float EvaluateBinary(uint32_t op, float a, float b) {
-  switch (op) {
-    case V_ADD: return __fadd_rn(a, b);
-    case V_SUB: return __fsub_rn(a, b);
-    case V_MUL: return __fmul_rn(a, b);
-    case V_DIV: return __fdiv_rn(a, b);
-    default: __builtin_unreachable();
-  }
-}
-
-template <typename Tag>
-__global__ void dvm_vm_gpu_transposed_binary(vTransposeProgram op) {
-  const uint32_t tiles = op.columns / TransposeLayout::kColumns;
-  const uint32_t batch = blockIdx.x / tiles;
-  const uint32_t first = blockIdx.x % tiles * TransposeLayout::kColumns;
-  const uint32_t base = batch * op.rows * op.columns;
-  auto source = reinterpret_cast<const float *>(op.source) + (op.broadcast_batch ? 0 : base) + first * op.rows;
-  __shared__ float tile[TransposeLayout::kRows][TransposeLayout::kColumns + 1];
-  for (uint32_t i = threadIdx.x; i < op.rows * TransposeLayout::kColumns; i += blockDim.x) {
-    tile[i % op.rows][i / op.rows] = source[i];
-  }
-  __syncthreads();
-  using T = typename Tag::S;
-  struct alignas(sizeof(T) * TransposeLayout::kLanes) Pack { T lane[TransposeLayout::kLanes]; };
-  auto dense = reinterpret_cast<const T *>(op.dense);
-  auto dst = reinterpret_cast<T *>(op.destination);
-  constexpr uint32_t packs = TransposeLayout::kColumns / TransposeLayout::kLanes;
-  for (uint32_t i = threadIdx.x; i < op.rows * packs; i += blockDim.x) {
-    uint32_t row = i / packs, col = i % packs * TransposeLayout::kLanes;
-    const auto offset = base + row * op.columns + first + col;
-    auto values = *reinterpret_cast<const Pack *>(dense + offset);
+  __device__ __forceinline__ static Pw16Values Splat(uint16_t bits) {
+    const uint32_t pair = static_cast<uint32_t>(bits) | (static_cast<uint32_t>(bits) << 16);
+    Pw16Values result;
 #pragma unroll
-    for (uint32_t j = 0; j < TransposeLayout::kLanes; ++j) {
-      Tag::set(values.lane, j, EvaluateBinary(op.op, Tag::get(values.lane, j), tile[row][col + j]));
-    }
-    *reinterpret_cast<Pack *>(dst + offset) = values;
+    for (uint32_t i = 0; i < Lanes; ++i) result.w[i] = pair;
+    return result;
   }
-}
+
+  __device__ __forceinline__ static Pw16Values SplatBroadcast(uint32_t bits) {
+    return Splat(static_cast<uint16_t>(bits));
+  }
+
+  __device__ __forceinline__ static Pw16Values LoadAligned(const vPwAccess &op, uint32_t index) {
+    auto base = reinterpret_cast<const uint16_t *>(op.gm);
+    switch (op.acc_type) {
+      case vPwAccess::kAccDense:
+        return *reinterpret_cast<const Pw16Values *>(base + index);
+      case vPwAccess::kAccBroadcastX:
+        return Splat(base[index / op.br0]);
+      case vPwAccess::kAccBroadcastY:
+        return *reinterpret_cast<const Pw16Values *>(base + index % op.br0);
+      case vPwAccess::kAccBroadcastM: {
+        const uint32_t inner = op.br0;
+        const uint32_t block = inner * op.br1;
+        const uint32_t outer = index / block;
+        return *reinterpret_cast<const Pw16Values *>(base + outer * inner + index % inner);
+      }
+      case vPwAccess::kAccBroadcastAll:
+        return Splat(base[0]);
+      default:
+        __builtin_unreachable();
+    }
+  }
+
+  __device__ __forceinline__ static Pw16Values LoadUnaligned(const vPwAccess &op, uint32_t index,
+                                                             uint32_t remaining) {
+    auto base = reinterpret_cast<const uint16_t *>(op.gm);
+    Pw16Values result{};
+    switch (op.acc_type) {
+      case vPwAccess::kAccDense:
+#pragma unroll
+        for (uint32_t i = 0; i < kElements; ++i) {
+          if (i < remaining) result.SetLane(i, base[index + i]);
+        }
+        return result;
+      case vPwAccess::kAccBroadcastX: {
+        uint32_t src = index / op.br0;
+        uint32_t pos = index - src * op.br0;
+#pragma unroll
+        for (uint32_t i = 0; i < kElements; ++i) {
+          if (i < remaining) result.SetLane(i, base[src]);
+          if (++pos == op.br0) {
+            ++src;
+            pos = 0;
+          }
+        }
+        return result;
+      }
+      case vPwAccess::kAccBroadcastY: {
+        uint32_t src = index % op.br0;
+#pragma unroll
+        for (uint32_t i = 0; i < kElements; ++i) {
+          if (i < remaining) result.SetLane(i, base[src]);
+          if (++src == op.br0) src = 0;
+        }
+        return result;
+      }
+      case vPwAccess::kAccBroadcastM: {
+        const uint32_t inner = op.br0;
+        const uint32_t mid = op.br1;
+        const uint32_t block = inner * mid;
+        uint32_t outer = index / block;
+        const uint32_t rem = index - outer * block;
+        uint32_t mid_pos = rem / inner;
+        uint32_t inner_pos = rem - mid_pos * inner;
+#pragma unroll
+        for (uint32_t i = 0; i < kElements; ++i) {
+          if (i < remaining) result.SetLane(i, base[outer * inner + inner_pos]);
+          if (++inner_pos == inner) {
+            inner_pos = 0;
+            if (++mid_pos == mid) {
+              mid_pos = 0;
+              ++outer;
+            }
+          }
+        }
+        return result;
+      }
+      case vPwAccess::kAccBroadcastAll:
+        return Splat(base[0]);
+      default:
+        __builtin_unreachable();
+    }
+  }
+
+  __device__ __forceinline__ uint16_t GetLane(uint32_t lane) const {
+    const uint32_t word = w[lane >> 1];
+    return static_cast<uint16_t>((word >> ((lane & 1u) * 16u)) & 0xffffu);
+  }
+
+  __device__ __forceinline__ void SetLane(uint32_t lane, uint16_t bits) {
+    const uint32_t shift = (lane & 1u) * 16u;
+    uint32_t &word = w[lane >> 1];
+    word = (word & ~(0xffffu << shift)) | (static_cast<uint32_t>(bits) << shift);
+  }
+
+  __device__ __forceinline__ void StoreAligned(const vPwAccess &op, uint32_t index) const {
+    auto base = reinterpret_cast<uint16_t *>(op.gm);
+    switch (op.acc_type) {
+      case vPwAccess::kAccDense:
+        *reinterpret_cast<Pw16Values *>(base + index) = *this;
+        break;
+      case vPwAccess::kAccBroadcastX:
+        if (index % op.br0 == 0) base[index / op.br0] = GetLane(0);
+        break;
+      case vPwAccess::kAccBroadcastY:
+        if (index / op.br0 == 0) {
+          *reinterpret_cast<Pw16Values *>(base + index % op.br0) = *this;
+        }
+        break;
+      case vPwAccess::kAccBroadcastM: {
+        const uint32_t inner = op.br0;
+        const uint32_t mid = op.br1;
+        const uint32_t block = inner * mid;
+        const uint32_t outer = index / block;
+        const uint32_t inner_index = index / inner;
+        if (inner_index - outer * mid == 0) {
+          auto offset = outer * inner + (index - inner_index * inner);
+          *reinterpret_cast<Pw16Values *>(base + offset) = *this;
+        }
+        break;
+      }
+      case vPwAccess::kAccBroadcastAll:
+        if (index == 0) base[0] = GetLane(0);
+        break;
+      default:
+        __builtin_unreachable();
+    }
+  }
+
+  __device__ __forceinline__ void StoreUnaligned(const vPwAccess &op, uint32_t index, uint32_t remaining) const {
+    auto base = reinterpret_cast<uint16_t *>(op.gm);
+    switch (op.acc_type) {
+      case vPwAccess::kAccDense:
+#pragma unroll
+        for (uint32_t i = 0; i < kElements; ++i) {
+          if (i < remaining) base[index + i] = GetLane(i);
+        }
+        break;
+      case vPwAccess::kAccBroadcastX: {
+        uint32_t src = index / op.br0;
+        uint32_t pos = index - src * op.br0;
+#pragma unroll
+        for (uint32_t i = 0; i < kElements; ++i) {
+          if (i < remaining && pos == 0) base[src] = GetLane(i);
+          if (++pos == op.br0) {
+            pos = 0;
+            ++src;
+          }
+        }
+        break;
+      }
+      case vPwAccess::kAccBroadcastY: {
+        uint32_t outer = index / op.br0;
+        uint32_t pos = index - outer * op.br0;
+#pragma unroll
+        for (uint32_t i = 0; i < kElements; ++i) {
+          if (i < remaining && outer == 0) base[pos] = GetLane(i);
+          if (++pos == op.br0) {
+            pos = 0;
+            ++outer;
+          }
+        }
+        break;
+      }
+      case vPwAccess::kAccBroadcastM: {
+        const uint32_t inner = op.br0;
+        const uint32_t mid = op.br1;
+        const uint32_t block = inner * mid;
+        uint32_t outer = index / block;
+        const uint32_t rem = index - outer * block;
+        uint32_t mid_pos = rem / inner;
+        uint32_t inner_pos = rem - mid_pos * inner;
+#pragma unroll
+        for (uint32_t i = 0; i < kElements; ++i) {
+          if (i < remaining && mid_pos == 0) base[outer * inner + inner_pos] = GetLane(i);
+          if (++inner_pos == inner) {
+            inner_pos = 0;
+            if (++mid_pos == mid) {
+              mid_pos = 0;
+              ++outer;
+            }
+          }
+        }
+        break;
+      }
+      case vPwAccess::kAccBroadcastAll:
+        if (index == 0) base[0] = GetLane(0);
+        break;
+      default:
+        __builtin_unreachable();
+    }
+  }
+};
+
+constexpr uint32_t kPointwiseFastSlot = 0;
 
 template <uint32_t Lanes>
-__global__ void dvm_vm_gpu_packed_code(__grid_constant__ const vPwProgram program) {
-  uint32_t dense = (blockIdx.x * blockDim.x + threadIdx.x) * Lanes;
+struct PwRegisters<PointwiseValues<Lanes>> {
+  PointwiseValues<Lanes> slots[kPointwiseRegs];
+
+  __device__ __forceinline__ PointwiseValues<Lanes> ReadSlot(uint32_t slot) const {
+    if (slot == kPointwiseFastSlot) return slots[kPointwiseFastSlot];
+#pragma unroll
+    for (uint32_t i = kPointwiseFastSlot + 1; i < kPointwiseRegs; ++i) {
+      if (slot == i) return slots[i];
+    }
+    __builtin_unreachable();
+  }
+
+  __device__ __forceinline__ void WriteSlot(uint32_t slot, PointwiseValues<Lanes> value) {
+    if (slot == kPointwiseFastSlot) {
+      slots[kPointwiseFastSlot] = value;
+      return;
+    }
+#pragma unroll
+    for (uint32_t i = kPointwiseFastSlot + 1; i < kPointwiseRegs; ++i) {
+      if (slot == i) slots[i] = value;
+    }
+  }
+};
+
+template <typename Tag, uint32_t Lanes>
+struct PwRegisters<Pw16Values<Tag, Lanes>> {
+  Pw16Values<Tag, Lanes> r0;
+  Pw16Values<Tag, Lanes> r1;
+  Pw16Values<Tag, Lanes> r2;
+  Pw16Values<Tag, Lanes> r3;
+
+  __device__ __forceinline__ Pw16Values<Tag, Lanes> ReadSlot(uint32_t slot) const {
+    if (slot == 0) return r0;
+    if (slot == 1) return r1;
+    if (slot == 2) return r2;
+    if (slot == 3) return r3;
+    __builtin_unreachable();
+  }
+
+  __device__ __forceinline__ void WriteSlot(uint32_t slot, Pw16Values<Tag, Lanes> value) {
+    if (slot == 0) {
+      r0 = value;
+      return;
+    }
+    if (slot == 1) {
+      r1 = value;
+      return;
+    }
+    if (slot == 2) {
+      r2 = value;
+      return;
+    }
+    if (slot == 3) {
+      r3 = value;
+    }
+  }
+};
+
+template <typename Tag>
+struct Pw16WordTraits;
+
+template <>
+struct Pw16WordTraits<F16Tag> {
+  using Pack = __half2;
+  __device__ __forceinline__ static Pack unpack(uint32_t word) { return Half2FromBits(word); }
+  __device__ __forceinline__ static uint32_t pack(Pack value) { return Half2Bits(value); }
+};
+
+template <>
+struct Pw16WordTraits<BF16Tag> {
+  using Pack = Bf16x2;
+  __device__ __forceinline__ static Pack unpack(uint32_t word) { return Bf16x2{word}; }
+  __device__ __forceinline__ static uint32_t pack(Pack value) { return value.bits; }
+};
+
+template <typename Tag>
+__device__ __forceinline__ uint32_t Pw16SplatScalarWord(uint32_t bits) {
+  const uint16_t input = static_cast<uint16_t>(bits);
+  uint16_t output;
+  if constexpr (SameType<Tag, F16Tag>::value) {
+    output = F32ToF16(F16ToF32(input));
+  } else {
+    output = F32ToBF16(BF16ToF32(input));
+  }
+  return static_cast<uint32_t>(output) | (static_cast<uint32_t>(output) << 16);
+}
+
+template <typename Tag, uint32_t Lanes, typename F>
+__device__ __forceinline__ Pw16Values<Tag, Lanes> ApplyUnary(Pw16Values<Tag, Lanes> value, F f) {
+#pragma unroll
+  for (uint32_t i = 0; i < Lanes; ++i) {
+    auto packed = Pw16WordTraits<Tag>::unpack(value.w[i]);
+    value.w[i] = Pw16WordTraits<Tag>::pack(f(packed));
+  }
+  return value;
+}
+
+template <typename Tag, uint32_t Lanes, typename F>
+__device__ __forceinline__ Pw16Values<Tag, Lanes> ApplyBinary(Pw16Values<Tag, Lanes> a,
+                                                              Pw16Values<Tag, Lanes> b, F f) {
+#pragma unroll
+  for (uint32_t i = 0; i < Lanes; ++i) {
+    auto pa = Pw16WordTraits<Tag>::unpack(a.w[i]);
+    auto pb = Pw16WordTraits<Tag>::unpack(b.w[i]);
+    a.w[i] = Pw16WordTraits<Tag>::pack(f(pa, pb));
+  }
+  return a;
+}
+
+template <typename Tag, uint32_t Lanes, typename F>
+__device__ __forceinline__ Pw16Values<Tag, Lanes> ApplyBinaryS(Pw16Values<Tag, Lanes> a,
+                                                               uint32_t scalar_bits, F f) {
+  using Pack = typename Pw16WordTraits<Tag>::Pack;
+  const Pack scalar = Pw16WordTraits<Tag>::unpack(Pw16SplatScalarWord<Tag>(scalar_bits));
+#pragma unroll
+  for (uint32_t i = 0; i < Lanes; ++i) {
+    auto pa = Pw16WordTraits<Tag>::unpack(a.w[i]);
+    a.w[i] = Pw16WordTraits<Tag>::pack(f(pa, scalar));
+  }
+  return a;
+}
+
+template <typename Tag, uint32_t Lanes, typename F>
+__device__ __forceinline__ Pw16Values<Tag, Lanes> ApplyScalarBinary(uint32_t scalar_bits,
+                                                                     Pw16Values<Tag, Lanes> b, F f) {
+  using Pack = typename Pw16WordTraits<Tag>::Pack;
+  const Pack scalar = Pw16WordTraits<Tag>::unpack(Pw16SplatScalarWord<Tag>(scalar_bits));
+#pragma unroll
+  for (uint32_t i = 0; i < Lanes; ++i) {
+    auto pb = Pw16WordTraits<Tag>::unpack(b.w[i]);
+    b.w[i] = Pw16WordTraits<Tag>::pack(f(scalar, pb));
+  }
+  return b;
+}
+
+template <typename Value, typename F>
+__device__ __forceinline__ void ExecuteUnary(bcodeptr_t pc, uint64_t head, typename Value::Registers &regs, F f) {
+  vPwUnary op;
+  op.Decode(pc, head, op);
+  regs.WriteSlot(op.out_slot, ApplyUnary(regs.ReadSlot(op.in_slot), f));
+}
+
+template <typename Value, typename F>
+__device__ __forceinline__ void ExecuteBinary(bcodeptr_t pc, uint64_t head, typename Value::Registers &regs, F f) {
+  vPwBinary op;
+  op.Decode(pc, head, op);
+  auto lhs = regs.ReadSlot(op.lhs_slot);
+  auto rhs = regs.ReadSlot(op.rhs_slot);
+  regs.WriteSlot(op.out_slot, ApplyBinary(lhs, rhs, f));
+}
+
+template <typename Value, typename F>
+__device__ __forceinline__ void ExecuteBinaryS(bcodeptr_t pc, uint64_t head, typename Value::Registers &regs, F f) {
+  vPwBinaryS op;
+  op.Decode(pc, head, op);
+  regs.WriteSlot(op.out_slot, ApplyBinaryS(regs.ReadSlot(op.lhs_slot), op.value, f));
+}
+
+template <typename Value, typename F>
+__device__ __forceinline__ void ExecuteScalarBinary(bcodeptr_t pc, uint64_t head,
+                                                    typename Value::Registers &regs, F f) {
+  vPwBinaryS op;
+  op.Decode(pc, head, op);
+  regs.WriteSlot(op.out_slot, ApplyScalarBinary(op.value, regs.ReadSlot(op.lhs_slot), f));
+}
+
+template <typename Value>
+__device__ __forceinline__ void RunPointwise(const vPwProgram &program) {
+  using Tag = typename Value::Tag;
+  constexpr uint32_t Lanes = Value::kLanes;
+  constexpr uint32_t Elements = Value::kElements;
+  constexpr bool kF32 = SameType<Tag, F32Tag>::value;
+  constexpr bool kF16 = SameType<Tag, F16Tag>::value;
+  uint32_t dense = (blockIdx.x * blockDim.x + threadIdx.x) * Elements;
   if (dense >= program.elements) return;
 
-  PwRegisters<Lanes> regs;
+  typename Value::Registers regs;
   auto pc = const_cast<uint64_t *>(program.code);
   for (uint32_t i = 0; i < program.insn_num; ++i) {
     uint64_t head = pc[0];
@@ -2487,136 +2703,196 @@ __global__ void dvm_vm_gpu_packed_code(__grid_constant__ const vPwProgram progra
       case V_PW_LOAD: {
         vPwAccess op;
         op.Decode(pc, head, op);
-        WriteSlot<Lanes>(regs, op.slot, LoadPointwiseAligned<Lanes>(op, dense));
+        regs.WriteSlot(op.slot, Value::LoadAligned(op, dense));
         break;
       }
       case V_PW_STORE: {
         vPwAccess op;
         op.Decode(pc, head, op);
-        StorePointwiseAligned<Lanes>(op, dense, ReadSlot<Lanes>(regs, op.slot));
+        regs.ReadSlot(op.slot).StoreAligned(op, dense);
         break;
       }
       case V_PW_LOAD_UNALIGN:
         if constexpr (Lanes == 4) {
           vPwAccess op;
           op.Decode(pc, head, op);
-          WriteSlot<Lanes>(regs, op.slot, LoadPointwiseUnaligned<Lanes>(op, dense, program.elements - dense));
+          regs.WriteSlot(op.slot, Value::LoadUnaligned(op, dense, program.elements - dense));
         } else {
-          return;
+          __trap();
         }
         break;
       case V_PW_STORE_UNALIGN:
         if constexpr (Lanes == 4) {
           vPwAccess op;
           op.Decode(pc, head, op);
-          StorePointwiseUnaligned<Lanes>(op, dense, ReadSlot<Lanes>(regs, op.slot), program.elements - dense);
+          regs.ReadSlot(op.slot).StoreUnaligned(op, dense, program.elements - dense);
         } else {
-          return;
+          __trap();
         }
         break;
       case V_PW_TANH:
-        ExecuteUnary<Lanes>(pc, head, regs, TanhOp{});
+        ExecuteUnary<Value>(pc, head, regs, TanhOp{});
         break;
       case V_PW_SIGMOID:
-        ExecuteUnary<Lanes>(pc, head, regs, SigmoidOp{});
+        ExecuteUnary<Value>(pc, head, regs, SigmoidOp{});
         break;
       case V_PW_SQRT:
-        ExecuteUnary<Lanes>(pc, head, regs, SqrtOp{});
+        if constexpr (kF32 || kF16) {
+          ExecuteUnary<Value>(pc, head, regs, SqrtOp{});
+        } else {
+          __trap();
+        }
         break;
       case V_PW_ABS:
-        ExecuteUnary<Lanes>(pc, head, regs, AbsFOp{});
+        if constexpr (kF32 || kF16) {
+          ExecuteUnary<Value>(pc, head, regs, AbsFOp{});
+        } else {
+          __trap();
+        }
         break;
       case V_PW_LOG:
-        ExecuteUnary<Lanes>(pc, head, regs, LogOp{});
+        if constexpr (kF32 || kF16) {
+          ExecuteUnary<Value>(pc, head, regs, LogOp{});
+        } else {
+          __trap();
+        }
         break;
       case V_PW_EXP:
-        ExecuteUnary<Lanes>(pc, head, regs, ExpOp{});
+        if constexpr (kF32 || kF16) {
+          ExecuteUnary<Value>(pc, head, regs, ExpOp{});
+        } else {
+          __trap();
+        }
         break;
       case V_PW_ROUND:
-        ExecuteUnary<Lanes>(pc, head, regs, RoundOp{});
+        if constexpr (kF32) {
+          ExecuteUnary<Value>(pc, head, regs, RoundOp{});
+        } else {
+          __trap();
+        }
         break;
       case V_PW_FLOOR:
-        ExecuteUnary<Lanes>(pc, head, regs, FloorOp{});
+        if constexpr (kF32) {
+          ExecuteUnary<Value>(pc, head, regs, FloorOp{});
+        } else {
+          __trap();
+        }
         break;
       case V_PW_CEIL:
-        ExecuteUnary<Lanes>(pc, head, regs, CeilOp{});
+        if constexpr (kF32) {
+          ExecuteUnary<Value>(pc, head, regs, CeilOp{});
+        } else {
+          __trap();
+        }
         break;
       case V_PW_TRUNC:
-        ExecuteUnary<Lanes>(pc, head, regs, TruncOp{});
+        if constexpr (kF32) {
+          ExecuteUnary<Value>(pc, head, regs, TruncOp{});
+        } else {
+          __trap();
+        }
         break;
       case V_PW_ISFINITE:
-        ExecuteUnary<Lanes>(pc, head, regs, IsFiniteOp{});
+        if constexpr (kF32 || kF16) {
+          ExecuteUnary<Value>(pc, head, regs, IsFiniteOp{});
+        } else {
+          __trap();
+        }
         break;
       case V_PW_ADD:
-        ExecuteBinary<Lanes>(pc, head, regs, AddOp{});
+        ExecuteBinary<Value>(pc, head, regs, AddOp{});
         break;
       case V_PW_SUB:
-        ExecuteBinary<Lanes>(pc, head, regs, SubOp{});
+        ExecuteBinary<Value>(pc, head, regs, SubOp{});
         break;
       case V_PW_MUL:
-        ExecuteBinary<Lanes>(pc, head, regs, MulOp{});
+        ExecuteBinary<Value>(pc, head, regs, MulOp{});
         break;
       case V_PW_DIV:
-        ExecuteBinary<Lanes>(pc, head, regs, DivOp{});
+        if constexpr (kF32 || kF16) {
+          ExecuteBinary<Value>(pc, head, regs, DivOp{});
+        } else {
+          __trap();
+        }
         break;
       case V_PW_MIN:
-        ExecuteBinary<Lanes>(pc, head, regs, MinOp{});
+        ExecuteBinary<Value>(pc, head, regs, MinOp{});
         break;
       case V_PW_MAX:
-        ExecuteBinary<Lanes>(pc, head, regs, MaxOp{});
+        ExecuteBinary<Value>(pc, head, regs, MaxOp{});
         break;
       case V_PW_POW:
-        ExecuteBinary<Lanes>(pc, head, regs, PowOp{});
+        if constexpr (kF32) {
+          ExecuteBinary<Value>(pc, head, regs, PowOp{});
+        } else {
+          __trap();
+        }
         break;
       case V_PW_ADDS:
-        ExecuteBinaryS<Lanes>(pc, head, regs, AddOp{});
+        ExecuteBinaryS<Value>(pc, head, regs, AddOp{});
         break;
       case V_PW_MULS:
-        ExecuteBinaryS<Lanes>(pc, head, regs, MulOp{});
+        ExecuteBinaryS<Value>(pc, head, regs, MulOp{});
         break;
       case V_PW_DIVS:
-        ExecuteBinaryS<Lanes>(pc, head, regs, DivOp{});
+        if constexpr (kF32 || kF16) {
+          ExecuteBinaryS<Value>(pc, head, regs, DivOp{});
+        } else {
+          __trap();
+        }
         break;
       case V_PW_SDIV:
-        ExecuteScalarBinary<Lanes>(pc, head, regs, DivOp{});
+        if constexpr (kF32 || kF16) {
+          ExecuteScalarBinary<Value>(pc, head, regs, DivOp{});
+        } else {
+          __trap();
+        }
         break;
       case V_PW_MINS:
-        ExecuteBinaryS<Lanes>(pc, head, regs, MinOp{});
+        ExecuteBinaryS<Value>(pc, head, regs, MinOp{});
         break;
       case V_PW_MAXS:
-        ExecuteBinaryS<Lanes>(pc, head, regs, MaxOp{});
+        ExecuteBinaryS<Value>(pc, head, regs, MaxOp{});
         break;
       case V_PW_FMA: {
-        vPwTernary op;
-        op.Decode(pc, head, op);
-        auto a = ReadSlot<Lanes>(regs, op.lhs_slot);
-        auto b = ReadSlot<Lanes>(regs, op.rhs_slot);
-        auto c = ReadSlot<Lanes>(regs, op.xhs_slot);
+        if constexpr (kF32) {
+          vPwTernary op;
+          op.Decode(pc, head, op);
+          auto a = regs.ReadSlot(op.lhs_slot);
+          auto b = regs.ReadSlot(op.rhs_slot);
+          auto c = regs.ReadSlot(op.xhs_slot);
 #pragma unroll
-        for (uint32_t lane = 0; lane < Lanes; ++lane) {
-          a.v[lane] = __fmaf_rn(op.negate_product ? -a.v[lane] : a.v[lane], b.v[lane], c.v[lane]);
+          for (uint32_t lane = 0; lane < Lanes; ++lane) {
+            a.v[lane] = __fmaf_rn(op.negate_product ? -a.v[lane] : a.v[lane], b.v[lane], c.v[lane]);
+          }
+          regs.WriteSlot(op.out_slot, a);
+        } else {
+          __trap();
         }
-        WriteSlot<Lanes>(regs, op.out_slot, a);
         break;
       }
       case V_PW_AXPY: {
-        vPwAxpy op;
-        op.Decode(pc, head, op);
-        auto a = ReadSlot<Lanes>(regs, op.lhs_slot);
-        auto b = ReadSlot<Lanes>(regs, op.rhs_slot);
-        const float scalar = __uint_as_float(op.scalar);
+        if constexpr (kF32) {
+          vPwAxpy op;
+          op.Decode(pc, head, op);
+          auto a = regs.ReadSlot(op.lhs_slot);
+          auto b = regs.ReadSlot(op.rhs_slot);
+          const float scalar = __uint_as_float(op.scalar);
 #pragma unroll
-        for (uint32_t lane = 0; lane < Lanes; ++lane) {
-          const float lhs = op.negate_product ? -a.v[lane] : a.v[lane];
-          a.v[lane] = op.scalar_factor ? __fmaf_rn(lhs, scalar, b.v[lane]) : __fmaf_rn(lhs, b.v[lane], scalar);
+          for (uint32_t lane = 0; lane < Lanes; ++lane) {
+            const float lhs = op.negate_product ? -a.v[lane] : a.v[lane];
+            a.v[lane] = op.scalar_factor ? __fmaf_rn(lhs, scalar, b.v[lane]) : __fmaf_rn(lhs, b.v[lane], scalar);
+          }
+          regs.WriteSlot(op.out_slot, a);
+        } else {
+          __trap();
         }
-        WriteSlot<Lanes>(regs, op.out_slot, a);
         break;
       }
       case V_PW_BROADCASTS: {
         vPwBroadcastS op;
         op.Decode(pc, head, op);
-        WriteSlot<Lanes>(regs, op.out_slot, Splat<Lanes>(__uint_as_float(op.value)));
+        regs.WriteSlot(op.out_slot, Value::SplatBroadcast(op.value));
         break;
       }
       default:
@@ -2624,6 +2900,21 @@ __global__ void dvm_vm_gpu_packed_code(__grid_constant__ const vPwProgram progra
     }
     pc += vPwWords(id);
   }
+}
+
+template <uint32_t Lanes>
+__global__ void dvm_vm_gpu_packed_code(__grid_constant__ const vPwProgram program) {
+  RunPointwise<PointwiseValues<Lanes>>(program);
+}
+
+template <uint32_t Lanes>
+__global__ void dvm_vm_gpu_packed_fp16(__grid_constant__ const vPwProgram program) {
+  RunPointwise<Pw16Values<F16Tag, Lanes>>(program);
+}
+
+template <uint32_t Lanes>
+__global__ void dvm_vm_gpu_packed_bf16(__grid_constant__ const vPwProgram program) {
+  RunPointwise<Pw16Values<BF16Tag, Lanes>>(program);
 }
 
 __global__ void dvm_vm_gpu(__grid_constant__ const VmParam param) {
@@ -2696,6 +2987,44 @@ __global__ void dvm_vm_gpu(__grid_constant__ const VmParam param) {
   }
 }
 
+__device__ __forceinline__ float EvaluateBinary(uint32_t op, float a, float b) {
+  switch (op) {
+    case V_ADD: return __fadd_rn(a, b);
+    case V_SUB: return __fsub_rn(a, b);
+    case V_MUL: return __fmul_rn(a, b);
+    case V_DIV: return __fdiv_rn(a, b);
+    default: __builtin_unreachable();
+  }
+}
+
+template <typename Tag>
+__global__ void dvm_vm_gpu_transposed_binary(vTransposeProgram op) {
+  const uint32_t tiles = op.columns / TransposeLayout::kColumns;
+  const uint32_t batch = blockIdx.x / tiles;
+  const uint32_t first = blockIdx.x % tiles * TransposeLayout::kColumns;
+  const uint32_t base = batch * op.rows * op.columns;
+  auto source = reinterpret_cast<const float *>(op.source) + (op.broadcast_batch ? 0 : base) + first * op.rows;
+  __shared__ float tile[TransposeLayout::kRows][TransposeLayout::kColumns + 1];
+  for (uint32_t i = threadIdx.x; i < op.rows * TransposeLayout::kColumns; i += blockDim.x) {
+    tile[i % op.rows][i / op.rows] = source[i];
+  }
+  __syncthreads();
+  using T = typename Tag::S;
+  struct alignas(sizeof(T) * TransposeLayout::kLanes) Pack { T lane[TransposeLayout::kLanes]; };
+  auto dense = reinterpret_cast<const T *>(op.dense);
+  auto dst = reinterpret_cast<T *>(op.destination);
+  constexpr uint32_t packs = TransposeLayout::kColumns / TransposeLayout::kLanes;
+  for (uint32_t i = threadIdx.x; i < op.rows * packs; i += blockDim.x) {
+    uint32_t row = i / packs, col = i % packs * TransposeLayout::kLanes;
+    const auto offset = base + row * op.columns + first + col;
+    auto values = *reinterpret_cast<const Pack *>(dense + offset);
+#pragma unroll
+    for (uint32_t j = 0; j < TransposeLayout::kLanes; ++j) {
+      Tag::set(values.lane, j, EvaluateBinary(op.op, Tag::get(values.lane, j), tile[row][col + j]));
+    }
+    *reinterpret_cast<Pack *>(dst + offset) = values;
+  }
+}
 
 inline constexpr uint32_t THREAD_ORDER_STEP = 64;
 inline constexpr uint32_t MAX_BLOCK_PER_SM = 8;
@@ -2715,33 +3044,38 @@ struct GpuSystem {
   uint32_t max_block_per_sm;
   BlockBudget budgets[MAX_BLOCK_PER_SM];
   uint32_t pw_blocks_per_sm[kPwLaneCount][kPwThreadCount];
+  uint32_t pw16_blocks_per_sm[kPwLaneCount][kPwThreadCount];
 };
 
 static GpuSystem g_gpu;
 
-uint32_t SelectPwThreadLanes(uint64_t elements, uint32_t insn_num, uint32_t mem_ops, uint32_t max_lane) {
+uint32_t SelectPwThreadLanes(uint64_t elements, uint32_t insn_num, uint32_t mem_ops, uint32_t max_lane,
+                             uint32_t elems_per_lane) {
   struct PointwiseCandidate {
     uint32_t lanes{0};
-    uint32_t threads;
-    uint64_t score;
-    uint64_t tail;
+    uint32_t threads{0};
+    uint64_t score{0};
+    uint64_t tail{0};
   };
-  PointwiseCandidate best[2];
+  const uint32_t (*blocks_per_sm)[kPwThreadCount] =
+    elems_per_lane == 2 ? g_gpu.pw16_blocks_per_sm : g_gpu.pw_blocks_per_sm;
+  PointwiseCandidate best[kPwLaneCount];
   for (uint32_t lane_idx = 0; lane_idx < kPwLaneCount; ++lane_idx) {
     if (kPwLaneValues[lane_idx] > max_lane) break;
     for (uint32_t thread_idx = 0; thread_idx < kPwThreadCount; ++thread_idx) {
-      const uint32_t blocks_per_sm = g_gpu.pw_blocks_per_sm[lane_idx][thread_idx];
-      if (blocks_per_sm == 0) break;
+      const uint32_t blocks = blocks_per_sm[lane_idx][thread_idx];
+      if (blocks == 0) break;
       auto ceil_div = [](uint64_t n, uint64_t r) { return (n - 1) / r + 1; };
       uint64_t lanes = kPwLaneValues[lane_idx];
       uint64_t threads = kPwThreadValues[thread_idx];
-      const uint64_t vec_threads = ceil_div(elements, lanes);
-      const uint64_t blocks = ceil_div(vec_threads, threads);
-      const uint64_t waves = ceil_div(blocks, g_gpu.sm_num * blocks_per_sm);
-      const uint64_t tail = blocks * threads - vec_threads;
-      const uint64_t score = ((insn_num - mem_ops) * (1 + lanes) + mem_ops * (1 + lanes / 2)) * waves;
-      if (auto &b = best[lane_idx]; !b.lanes || score < b.score ||
-          (score == b.score && tail < b.tail)) {
+      const uint64_t elems_per_thread = lanes * elems_per_lane;
+      const uint64_t vec_threads = ceil_div(elements, elems_per_thread);
+      const uint64_t block_num = ceil_div(vec_threads, threads);
+      const uint64_t waves = ceil_div(block_num, g_gpu.sm_num * blocks);
+      const uint64_t tail = block_num * threads - vec_threads;
+      const uint64_t score =
+        ((insn_num - mem_ops) * (1 + elems_per_thread) + mem_ops * (1 + elems_per_thread / 2)) * waves;
+      if (auto &b = best[lane_idx]; !b.lanes || score < b.score || (score == b.score && tail < b.tail)) {
         b.lanes = lanes;
         b.threads = threads;
         b.score = score;
@@ -2750,25 +3084,26 @@ uint32_t SelectPwThreadLanes(uint64_t elements, uint32_t insn_num, uint32_t mem_
     }
   }
   auto make_out = [](uint32_t lanes, uint32_t thread) { return thread << 16 | lanes; };
-  if (!best[0].lanes && !best[1].lanes) {
+  PointwiseCandidate chosen;
+  for (uint32_t lane_idx = 0; lane_idx < kPwLaneCount; ++lane_idx) {
+    const auto &b = best[lane_idx];
+    if (!b.lanes) continue;
+    if (!chosen.lanes || b.score * 100 < chosen.score * 95) chosen = b;
+  }
+  if (!chosen.lanes) {
     return make_out(kPointwiseDefaultLanes, kPointwiseDefaultThreads);
-  }
-  if (!best[1].lanes) {
-    return make_out(best[0].lanes, best[0].threads);
-  }
-  if (!best[0].lanes) {
-    return make_out(best[1].lanes, best[1].threads);
   }
   // Scalar-heavy long chains benefit from the wider per-thread vector even when
   // the occupancy model alone would favor lane 4.
   if (mem_ops <= 2 && insn_num >= 12) {
-    return make_out(best[1].lanes, best[1].threads);
+    for (uint32_t lane_idx = kPwLaneCount; lane_idx-- > 0;) {
+      if (best[lane_idx].lanes) {
+        chosen = best[lane_idx];
+        break;
+      }
+    }
   }
-  // Prefer lane 4 unless lane 8 predicts at least a 5% improvement.
-  if (best[1].score * 100 < best[0].score * 95) {
-    return make_out(best[1].lanes, best[1].threads);
-  }
-  return make_out(best[0].lanes, best[0].threads);
+  return make_out(chosen.lanes, chosen.threads);
 }
 
 int LaunchTranspose(const vTransposeProgram &program, uint32_t block_dim, uint32_t threads, void *stream) {
@@ -2781,12 +3116,27 @@ int LaunchTranspose(const vTransposeProgram &program, uint32_t block_dim, uint32
   return static_cast<int>(cudaPeekAtLastError());
 }
 
-int LaunchPointwise(const vPwProgram &program, uint32_t block_dim, uint32_t threads, uint32_t lanes, void *stream) {
+int LaunchPointwise(const vPwProgram &program, uint32_t block_dim, uint32_t threads, void *stream) {
   auto cuda_stream = reinterpret_cast<cudaStream_t>(stream);
-  if (lanes == 4) {
-    dvm_vm_gpu_packed_code<4><<<block_dim, threads, 0, cuda_stream>>>(program);
+  uint32_t lanes = program.lanes;
+  if (program.dtype == vPwProgram::DTYPE_FP32) {
+    if (lanes == 4) {
+      dvm_vm_gpu_packed_code<4><<<block_dim, threads, 0, cuda_stream>>>(program);
+    } else {
+      dvm_vm_gpu_packed_code<8><<<block_dim, threads, 0, cuda_stream>>>(program);
+    }
+  } else if (program.dtype == vPwProgram::DTYPE_FP16) {
+    if (lanes == 4) {
+      dvm_vm_gpu_packed_fp16<4><<<block_dim, threads, 0, cuda_stream>>>(program);
+    } else {
+      dvm_vm_gpu_packed_fp16<8><<<block_dim, threads, 0, cuda_stream>>>(program);
+    }
   } else {
-    dvm_vm_gpu_packed_code<8><<<block_dim, threads, 0, cuda_stream>>>(program);
+    if (lanes == 4) {
+      dvm_vm_gpu_packed_bf16<4><<<block_dim, threads, 0, cuda_stream>>>(program);
+    } else {
+      dvm_vm_gpu_packed_bf16<8><<<block_dim, threads, 0, cuda_stream>>>(program);
+    }
   }
   return static_cast<int>(cudaPeekAtLastError());
 }
@@ -2823,6 +3173,13 @@ uint64_t SelectBlockThread(uint64_t op_num, uint64_t tile_num, uint64_t tile_siz
   return best_block_num << 32 | best_thread;
 }
 
+template <typename Kernel>
+static uint32_t QueryOccupancy(Kernel kernel, uint32_t threads) {
+  int occ = 0;
+  auto err = cudaOccupancyMaxActiveBlocksPerMultiprocessor(&occ, kernel, threads, 0);
+  return err == cudaSuccess ? static_cast<uint32_t>(occ) : 0;
+}
+
 int InitVM(int dev_id, SysConfig &conf) {
   cudaDeviceProp prop;
   auto err = cudaGetDeviceProperties(&prop, dev_id);
@@ -2837,13 +3194,27 @@ int InitVM(int dev_id, SysConfig &conf) {
         g_gpu.pw_blocks_per_sm[lane_idx][thread_idx] = 0;
         continue;
       }
-      int occ = 0;
-      if (kPwLaneValues[lane_idx] == 4) {
-        err = cudaOccupancyMaxActiveBlocksPerMultiprocessor(&occ, dvm_vm_gpu_packed_code<4>, threads, 0);
-      } else {
-        err = cudaOccupancyMaxActiveBlocksPerMultiprocessor(&occ, dvm_vm_gpu_packed_code<8>, threads, 0);
+      uint32_t occ = kPwLaneValues[lane_idx] == 4 ? QueryOccupancy(dvm_vm_gpu_packed_code<4>, threads)
+                                                  : QueryOccupancy(dvm_vm_gpu_packed_code<8>, threads);
+      g_gpu.pw_blocks_per_sm[lane_idx][thread_idx] = occ;
+    }
+  }
+  for (uint32_t lane_idx = 0; lane_idx < kPwLaneCount; ++lane_idx) {
+    for (uint32_t thread_idx = 0; thread_idx < kPwThreadCount; ++thread_idx) {
+      const uint32_t threads = kPwThreadValues[thread_idx];
+      if (threads > static_cast<uint32_t>(prop.maxThreadsPerBlock)) {
+        g_gpu.pw16_blocks_per_sm[lane_idx][thread_idx] = 0;
+        continue;
       }
-      g_gpu.pw_blocks_per_sm[lane_idx][thread_idx] = err == cudaSuccess ? static_cast<uint32_t>(occ) : 0;
+      uint32_t fp_occ, bf_occ;
+      if (lane_idx == 0) {
+        fp_occ = QueryOccupancy(dvm_vm_gpu_packed_fp16<4>, threads);
+        bf_occ = QueryOccupancy(dvm_vm_gpu_packed_bf16<4>, threads);
+      } else {
+        fp_occ = QueryOccupancy(dvm_vm_gpu_packed_fp16<8>, threads);
+        bf_occ = QueryOccupancy(dvm_vm_gpu_packed_bf16<8>, threads);
+      }
+      g_gpu.pw16_blocks_per_sm[lane_idx][thread_idx] = std::min(fp_occ, bf_occ);
     }
   }
   uint32_t shared_mem_per_block_optin = prop.sharedMemPerBlockOptin;

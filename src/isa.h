@@ -2717,8 +2717,11 @@ struct vPwAxpy {
 struct vPwProgram {
   enum { HEAD_SIZE = 8 };
   enum { INSN_SIZE = 63 };
+  enum { DTYPE_FP32 = 0, DTYPE_FP16, DTYPE_BF16 };
+  uint8_t dtype;
+  uint8_t lanes;
+  uint16_t insn_num;
   uint32_t elements;
-  uint32_t insn_num;
   uint64_t code[INSN_SIZE];
 };
 constexpr uint32_t kPointwiseMaxInsns = vPwProgram::INSN_SIZE / 3;

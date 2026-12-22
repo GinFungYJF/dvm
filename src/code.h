@@ -275,13 +275,11 @@ class Code : public CodeWrap {
     vm_type_ = kVmDefault;
     threads_ = 0;
     shared_bytes_ = 0;
-    lanes_ = 0;
   }
   void ArchMove(Code &other) {
     vm_type_ = other.vm_type_;
     threads_ = other.threads_;
     shared_bytes_ = other.shared_bytes_;
-    lanes_ = other.lanes_;
   }
   void ArchCombine(const Code &other) {
     if (other.threads_ > threads_) {
@@ -294,7 +292,6 @@ class Code : public CodeWrap {
   VmType vm_type_{kVmDefault};
   uint32_t threads_{0};
   uint32_t shared_bytes_{0};
-  uint32_t lanes_{0};
 #else
   void ArchClear() {}
   void ArchMove(Code &) {}

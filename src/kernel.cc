@@ -205,12 +205,8 @@ struct AccessPlan {
   vPwAccess::AccType type;
   uint64_t ranges[MAX_RANGE];
 
-  bool Aligned(const NDAccess &access, uint32_t lanes) const {
-    if (type == vPwAccess::kAccBroadcastAll) return true;
-    if (ranges[0] % lanes) return false;
-    // BroadcastX reads one scalar. Non-eager workspace addresses may still be slot indices.
-    return type == vPwAccess::kAccBroadcastX || !(access.flags_ & OBJ_FLAG_EAGER) ||
-           access.addr_.data % (lanes * sizeof(float)) == 0;
+  bool Aligned(const NDAccess &access, uint32_t elements) const {
+    return type == vPwAccess::kAccBroadcastAll || ranges[0] % elements == 0;
   }
 };
 
@@ -261,6 +257,24 @@ static const uint32_t kPwBinaryIds[kBinaryTypeEnd] = {
 static const uint32_t kPwBinarySIds[kBinarySOpEnd] = {
   0, 0, 0, 0, 0, 0, V_PW_ADDS, V_PW_MULS, V_PW_DIVS, V_PW_SDIV, V_PW_MAXS, V_PW_MINS,
 };
+
+static constexpr uint64_t kPwUnaryMask[] = {(1ull << kSqrt) | (1ull << kAbs) | (1ull << kLog) | (1ull << kExp) |
+                                              (1ull << kIsFinite) | (1ull << kRound) | (1ull << kFloor) |
+                                              (1ull << kCeil) | (1ull << kTrunc) | (1ull << kTanh) | (1ull << kSigmoid),
+                                            (1ull << kSqrt) | (1ull << kAbs) | (1ull << kLog) | (1ull << kExp) |
+                                              (1ull << kIsFinite) | (1ull << kTanh) | (1ull << kSigmoid),
+                                            (1ull << kTanh) | (1ull << kSigmoid)};
+
+static constexpr uint64_t kPwBinaryMask[] = {
+  (1ull << kAdd) | (1ull << kSub) | (1ull << kMul) | (1ull << kDiv) | (1ull << kPow) | (1ull << kMaximum) |
+    (1ull << kMinimum) | (1ull << BinaryOp::kAxpy),
+  (1ull << kAdd) | (1ull << kSub) | (1ull << kMul) | (1ull << kDiv) | (1ull << kMaximum) | (1ull << kMinimum),
+  (1ull << kAdd) | (1ull << kSub) | (1ull << kMul) | (1ull << kMaximum) | (1ull << kMinimum)};
+
+static constexpr uint64_t kPwBinarySMask[] = {
+  (1ull << kAdds) | (1ull << kMuls) | (1ull << kDivs) | (1ull << ksDiv) | (1ull << kMaximums) | (1ull << kMinimums),
+  (1ull << kAdds) | (1ull << kMuls) | (1ull << kDivs) | (1ull << ksDiv) | (1ull << kMaximums) | (1ull << kMinimums),
+  (1ull << kAdds) | (1ull << kMuls) | (1ull << kMaximums) | (1ull << kMinimums)};
 
 // The dense operand may be updated in place. A transposed read must never overlap the store.
 // An FP16 dense operand is widened before arithmetic and rounded on store.
@@ -332,7 +346,7 @@ static bool BuildTransposed(VectorKernel &kernel) {
 class PointwiseBuilder {
  public:
   PointwiseBuilder() = default;
-  uint32_t Build(const std::vector<NDObject *> &objects, NDObject *dom, vPwProgram &program, uint32_t lanes) {
+  uint32_t Build(const std::vector<NDObject *> &objects, NDObject *dom, vPwProgram &program, uint32_t lane_elems) {
     auto &domain = dom->nd_.dims();
     uint32_t insn_num = 0;
     AssignSlots(objects);
@@ -348,13 +362,13 @@ class PointwiseBuilder {
         case kLoad: {
           AccessPlan plan;
           GetIndex(op->nd_.dims(), domain, plan);
-          pc += EmitAccess(pc, false, static_cast<uint32_t>(op->xbuf_), plan, static_cast<NDAccess *>(op), lanes);
+          pc += EmitAccess(pc, false, static_cast<uint32_t>(op->xbuf_), plan, static_cast<NDAccess *>(op), lane_elems);
           break;
         }
         case kStore: {
           AccessPlan plan;
           GetIndex(op->nd_.dims(), domain, plan);
-          pc += EmitAccess(pc, true, Resolve(op->lhs_), plan, static_cast<NDAccess *>(op), lanes);
+          pc += EmitAccess(pc, true, Resolve(op->lhs_), plan, static_cast<NDAccess *>(op), lane_elems);
           break;
         }
         case kUnary:
@@ -454,10 +468,9 @@ class PointwiseBuilder {
   uint32_t Resolve(NDObject *op) { return static_cast<uint32_t>(ResolveObj(op)->xbuf_); }
 
   uint32_t EmitAccess(uint64_t *pc, bool is_store, uint32_t slot, const AccessPlan &plan, NDAccess *access,
-                      uint32_t lanes) {
+                      uint32_t lane_elems) {
     uint32_t id = is_store ? V_PW_STORE : V_PW_LOAD;
-    if (!plan.Aligned(*access, lanes)) {
-      ASSERT(lanes == 4);
+    if (!plan.Aligned(*access, lane_elems)) {
       id = is_store ? V_PW_STORE_UNALIGN : V_PW_LOAD_UNALIGN;
     }
     vPwAccess op{};
@@ -544,14 +557,22 @@ bool VectorKernel::TryEmitGpuProgram(int64_t live_peak) {
     const char *env = std::getenv("DVM_GPU_POINTWISE");
     return env == nullptr ? 1 : std::stoull(env);
   }();
-  if (setting == kSettingOff) {
-    return false;
-  }
   static_assert(kObjectBulk < 64);
   constexpr uint64_t kPointwiseOpMask = 1ull << kLoad | 1ull << kStore | 1ull << kLoadDummy | 1ull << kBroadcastTo |
                                         1ull << kBroadcastS | 1ull << kUnary | 1ull << kBinary | 1ull << kBinaryS |
                                         1ull << kFma | 1ull << kPower;
-  if (live_peak > kPointwiseRegs || dom_->type_id_ != kFloat32 || max_type_ != min_type_) {
+  if (setting == kSettingOff || live_peak > kPointwiseRegs || max_type_ != min_type_) {
+    return false;
+  }
+  const DataType dtype = dom_->type_id_;
+  uint8_t pw_dtype;
+  if (dtype == kFloat32) {
+    pw_dtype = vPwProgram::DTYPE_FP32;
+  } else if (dtype == kFloat16) {
+    pw_dtype = vPwProgram::DTYPE_FP16;
+  } else if (dtype == kBFloat16) {
+    pw_dtype = vPwProgram::DTYPE_BF16;
+  } else {
     return false;
   }
   size_t skip_num = 0;
@@ -560,20 +581,22 @@ bool VectorKernel::TryEmitGpuProgram(int64_t live_peak) {
       skip_num++;
       continue;
     }
-    if (op->type_id_ != kFloat32 || ((kPointwiseOpMask >> op->obj_id_) & 1ull) == 0) return false;
+    if (op->type_id_ != dtype || ((kPointwiseOpMask >> op->obj_id_) & 1ull) == 0) return false;
     switch (op->obj_id_) {
       case kUnary:
-        if (!kPwUnaryIds[static_cast<UnaryOp *>(op)->GetOpType()]) return false;
+        if (!(kPwUnaryMask[pw_dtype] & (1ull << static_cast<UnaryOp *>(op)->GetOpType()))) return false;
         break;
       case kBinary:
-        if (const auto *b = static_cast<BinaryOp *>(op);
-            b->GetOpType() != BinaryOp::kAxpy && !kPwBinaryIds[b->GetOpType()]) {
-          return false;
-        }
+        if (!(kPwBinaryMask[pw_dtype] & (1ull << static_cast<BinaryOp *>(op)->GetOpType()))) return false;
         break;
-      case kBinaryS:
-        if (auto b = static_cast<BinaryScalarOp *>(op); b->IsScalarRef() || !kPwBinarySIds[b->GetOpType()])
-          return false;
+      case kBinaryS: {
+        auto *b = static_cast<BinaryScalarOp *>(op);
+        if (b->IsScalarRef() || !(kPwBinarySMask[pw_dtype] & (1ull << b->GetOpType()))) return false;
+        break;
+      }
+      case kFma:
+      case kPower:
+        if (dtype != kFloat32) return false;
         break;
       default:
         break;
@@ -584,9 +607,15 @@ bool VectorKernel::TryEmitGpuProgram(int64_t live_peak) {
   }
   const auto &dom_nd = dom_->nd_.dims();
   const auto elements = dom_nd.prod();
-  if (elements > UINT32_MAX) return false;
+  ASSERT(elements <= UINT32_MAX);
+  const uint32_t elems_per_lane = dtype == kFloat32 ? 1u : 2u;
+  uint32_t max_lane;
+  if (dtype == kFloat32) {
+    max_lane = elements % 8 == 0 ? 8 : kPointwiseDefaultLanes;
+  } else {
+    max_lane = elements % 16 == 0 ? 8 : kPointwiseDefaultLanes;
+  }
   uint32_t mem_ops = 0;
-  uint32_t max_lane = elements % 8 == 0 ? 8 : kPointwiseDefaultLanes;
   for (auto op : static_ops_) {
     if ((op->flags_ & OBJ_FLAG_DEAD) || PointwiseBuilder::NeedSkip(op)) continue;
     auto acc = static_cast<NDAccess *>(op);
@@ -598,14 +627,18 @@ bool VectorKernel::TryEmitGpuProgram(int64_t live_peak) {
     if (!GetIndex(acc->nd_.dims(), dom_nd, plan)) {
       return false;
     }
-    if (max_lane == 8 && !plan.Aligned(*acc, 8)) max_lane = kPointwiseDefaultLanes;
+    while (max_lane > kPointwiseDefaultLanes && !plan.Aligned(*acc, max_lane * elems_per_lane)) {
+      max_lane /= 2;
+    }
   }
   uint32_t lanes, threads;
   if (setting == kSettingOn) {
     lanes = gpu::kPointwiseDefaultLanes;
     threads = gpu::kPointwiseDefaultThreads;
   } else if (setting == kSettingAuto) {
-    uint32_t thread_lanes = gpu::SelectPwThreadLanes(elements, static_cast<uint32_t>(objects_.size()), mem_ops, max_lane);
+    uint32_t ops_num = static_cast<uint32_t>(objects_.size());
+    uint32_t thread_lanes =
+      gpu::SelectPwThreadLanes(elements, ops_num, mem_ops, max_lane, elems_per_lane);
     lanes = thread_lanes & 0xffull;
     threads = thread_lanes >> 16;
   } else {
@@ -615,13 +648,14 @@ bool VectorKernel::TryEmitGpuProgram(int64_t live_peak) {
   code_.Alloc(sizeof(gpu::vPwProgram));
   code_.target_ = Code::kTargetVec;
   auto &program = code_.GetPointwise();
-  uint32_t used_words = gpu::PointwiseBuilder().Build(objects_, dom_, program, lanes);
+  program.dtype = pw_dtype;
+  program.lanes = lanes;
+  uint32_t used_words = gpu::PointwiseBuilder().Build(objects_, dom_, program, lanes * elems_per_lane);
   code_.data_size_ = gpu::vPwProgram::HEAD_SIZE + used_words * sizeof(uint64_t);
   code_.vm_type_ = Code::kVmPointwise;
   code_.threads_ = threads;
-  code_.lanes_ = lanes;
   code_.shared_bytes_ = 0;
-  code_.block_dim_ = CeilDiv<uint32_t>(program.elements, threads * lanes);
+  code_.block_dim_ = CeilDiv<uint32_t>(program.elements, threads * lanes * elems_per_lane);
   tile_num_ = code_.block_dim_;
   return true;
 }
@@ -639,6 +673,7 @@ class CodeGenHelper {
       : xbuf_size_(xbuf_size), free_xbuf_(pool_size), kernel_(kernel) {}
 
   uint8_t *Generate(uint8_t *code_begin, uint64_t code_reserve) {
+    ASSERT((xbuf_size_ & 31u) == 0);
     uint64_t *code_ptr = reinterpret_cast<uint64_t *>(code_begin);
     static_xbuf_ = gpu::kGpuXbufReserved;
     uint64_t lead_align = kernel_.LeadAlign();

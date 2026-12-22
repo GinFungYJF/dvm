@@ -1230,8 +1230,20 @@ void DumpPointwiseProgram(std::ostringstream &oss, Code *c) {
     {gpu::V_PW_SIGMOID, "Sigmoid"},
   };
   const auto &program = c->GetPointwise();
-  oss << ".Pointwise.fp32(ops=" << program.insn_num << ", lanes=" << c->lanes_ << ", threads=" << c->threads_
-      << ") {\n";
+  DataType dtype;
+  const char *dtype_suffix;
+  if (program.dtype == gpu::vPwProgram::DTYPE_FP32) {
+    dtype = kFloat32;
+    dtype_suffix = ".fp32";
+  } else if (program.dtype == gpu::vPwProgram::DTYPE_FP16) {
+    dtype = kFloat16;
+    dtype_suffix = ".fp16";
+  } else {
+    dtype = kBFloat16;
+    dtype_suffix = ".bf16";
+  }
+  oss << ".Pointwise" << dtype_suffix << "(ops=" << program.insn_num
+      << ", lanes=" << static_cast<uint32_t>(program.lanes) << ", threads=" << c->threads_ << ") {\n";
   auto *code = const_cast<uint64_t *>(program.code);
   uint64_t pc = 0;
   for (uint32_t i = 0; i < program.insn_num; ++i) {
@@ -1279,7 +1291,7 @@ void DumpPointwiseProgram(std::ostringstream &oss, Code *c) {
       case gpu::V_PW_ISFINITE: {
         gpu::vPwUnary op;
         op.Decode(code + pc, head, op);
-        oss << pw_op_names[id] << ".fp32 r" << op.out_slot << ", r" << op.in_slot;
+        oss << pw_op_names[id] << dtype_suffix << " r" << op.out_slot << ", r" << op.in_slot;
         break;
       }
       case gpu::V_PW_ADDS:
@@ -1290,10 +1302,9 @@ void DumpPointwiseProgram(std::ostringstream &oss, Code *c) {
       case gpu::V_PW_MAXS: {
         gpu::vPwBinaryS op;
         op.Decode(code + pc, head, op);
-        float value;
-        std::memcpy(&value, &op.value, sizeof(value));
-        oss << pw_op_names[id] << ".fp32 r" << op.out_slot << ", ";
-        oss << "r" << op.lhs_slot << ", " << value;
+        oss << pw_op_names[id] << dtype_suffix << " r" << op.out_slot << ", ";
+        oss << "r" << op.lhs_slot << ", ";
+        DumpScalarCode(oss, op.value, dtype);
         break;
       }
       case gpu::V_PW_ADD:
@@ -1305,30 +1316,31 @@ void DumpPointwiseProgram(std::ostringstream &oss, Code *c) {
       case gpu::V_PW_POW: {
         gpu::vPwBinary op;
         op.Decode(code + pc, head, op);
-        oss << pw_op_names[id] << ".fp32 r" << op.out_slot << ", r" << op.lhs_slot << ", r" << op.rhs_slot;
+        oss << pw_op_names[id] << dtype_suffix << " r" << op.out_slot << ", r" << op.lhs_slot << ", r"
+            << op.rhs_slot;
         break;
       }
       case gpu::V_PW_BROADCASTS: {
         gpu::vPwBroadcastS op;
         op.Decode(code + pc, head, op);
-        float value;
-        std::memcpy(&value, &op.value, sizeof(value));
-        oss << "BroadcastS.fp32 r" << op.out_slot << ", " << value;
+        oss << "BroadcastS" << dtype_suffix << " r" << op.out_slot << ", ";
+        DumpScalarCode(oss, op.value, dtype);
         break;
       }
       case gpu::V_PW_FMA: {
         gpu::vPwTernary op;
         op.Decode(code + pc, head, op);
-        oss << "Fma.fp32 r" << op.out_slot << ", r" << op.lhs_slot << ", r" << op.rhs_slot << ", r" << op.xhs_slot;
+        oss << "Fma" << dtype_suffix << " r" << op.out_slot << ", r" << op.lhs_slot << ", r" << op.rhs_slot
+            << ", r" << op.xhs_slot;
         if (op.negate_product) oss << " (negate_product)";
         break;
       }
       case gpu::V_PW_AXPY: {
         gpu::vPwAxpy op;
         op.Decode(code + pc, head, op);
-        float value;
-        std::memcpy(&value, &op.scalar, sizeof(value));
-        oss << "Axpy.fp32 r" << op.out_slot << ", r" << op.lhs_slot << ", r" << op.rhs_slot << ", " << value;
+        oss << "Axpy" << dtype_suffix << " r" << op.out_slot << ", r" << op.lhs_slot << ", r" << op.rhs_slot
+            << ", ";
+        DumpScalarCode(oss, op.scalar, dtype);
         oss << (op.scalar_factor ? " (factor)" : " (addend)");
         if (op.negate_product) oss << " (negate_product)";
         break;
