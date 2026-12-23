@@ -206,7 +206,9 @@ struct AccessPlan {
   uint64_t ranges[MAX_RANGE];
 
   bool Aligned(const NDAccess &access, uint32_t elements) const {
-    return type == vPwAccess::kAccBroadcastAll || ranges[0] % elements == 0;
+    if (type == vPwAccess::kAccBroadcastAll) return true;
+    if (ranges[0] % elements) return false;
+    return type == vPwAccess::kAccBroadcastX || !(access.flags_ & OBJ_FLAG_EAGER) || access.addr_.data % (elements * ITEM_SIZE[access.type_id_]) == 0;
   }
 };
 
