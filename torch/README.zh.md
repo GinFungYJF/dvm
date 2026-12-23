@@ -24,16 +24,16 @@
 | cu130 | `bash build.sh -t -c cu130` |
 | cu134 | `bash build.sh -t -c cu134` |
 
-例如，在 CPython 3.11、`torch==2.15.0+cu132` 和 CUDA Toolkit 13.2 的 Linux x86_64 环境中运行
+例如，在 CPython 3.11、`torch==2.16.0+cu132` 和 CUDA Toolkit 13.2 的 Linux x86_64 环境中运行
 
 ```bash
 bash build.sh -t
-python -m pip install dist/torch_dvm-<version>+pt2.15.0.cu132-cp311-cp311-linux_x86_64.whl
+python -m pip install dist/torch_dvm-<version>+pt2.16.0.cu132-cp311-cp311-linux_x86_64.whl
 ```
 
-使用上述官方 PyTorch wheel 时，`torch_dvm` 会编入 `sm_75`、`sm_80`、`sm_86`、`sm_90`、`sm_100` 和 `sm_120` 六个原生目标。[PyTorch 2.15.0 官方 wheel 构建配置](https://github.com/pytorch/pytorch/blob/v2.15.0/.ci/wheel/linux/build_env_setup.py#L67-L111)
+使用上述官方 PyTorch wheel 时，`torch_dvm` 会编入 `sm_75`、`sm_80`、`sm_86`、`sm_90`、`sm_100` 和 `sm_120` 六个原生目标。[PyTorch 2.16.0 官方 wheel 构建配置](https://github.com/pytorch/pytorch/blob/v2.16.0/.ci/wheel/linux/build_env_setup.py#L84-L87)
 
-安装时使用构建日志打印的 wheel 路径。安装后的版本号包含 PyTorch 和 CUDA 版本，例如 `2.12.0+pt2.15.0.cu132`。安装依赖锁定到构建时的 PyTorch 发行版本。
+安装时使用构建日志打印的 wheel 路径。安装后的版本号包含 PyTorch 和 CUDA 版本，例如 `2.12.0+pt2.16.0.cu132`。安装依赖锁定到构建时的 PyTorch 发行版本。
 
 ## 使用示例
 
@@ -100,21 +100,21 @@ TORCH_DVM_FUSION="True disable_ops=relu" python example.py
 
 ## 性能
 
-在同一张 NVIDIA A100 PCIe 40 GB 上，使用 PyTorch `2.15.0+cu132` 对比原生 eager 和启用 `torch_dvm` 后的训练性能。
+在同一张 NVIDIA A100 PCIe 40 GB 上，使用 PyTorch `2.16.0+cu132` 对比原生 eager 和启用 `torch_dvm` 后的训练性能。
 测试使用 PyTorch Hugging Face 套件（`benchmarks/dynamo/huggingface.py`）的默认批大小和 `--training --performance --amp --disable-cudagraphs` 参数。
 9 个模型均通过套件的精度检查。
 
 | 模型 | 批大小 | 原生 eager（毫秒/步） | `torch_dvm`（毫秒/步） | 端到端加速比 |
 | --- | ---: | ---: | ---: | ---: |
-| `GoogleFnet` | 16 | 110.55 | 85.65 | **1.2907×** |
-| `T5Small` | 4 | 92.51 | 75.66 | **1.2227×** |
-| `T5ForConditionalGeneration` | 4 | 92.46 | 75.70 | **1.2215×** |
-| `DistillGPT2` | 16 | 88.00 | 76.36 | **1.1524×** |
-| `AlbertForMaskedLM` | 4 | 229.54 | 201.16 | **1.1411×** |
-| `DistilBertForMaskedLM` | 128 | 74.84 | 69.01 | **1.0844×** |
-| `PLBartForCausalLM` | 8 | 60.45 | 56.25 | **1.0747×** |
-| `LayoutLMForMaskedLM` | 16 | 112.13 | 104.40 | **1.0740×** |
-| `BertForMaskedLM` | 16 | 69.30 | 66.14 | **1.0477×** |
+| `GoogleFnet` | 16 | 110.27 | 85.46 | **1.2902×** |
+| `T5Small` | 4 | 91.34 | 77.18 | **1.1835×** |
+| `T5ForConditionalGeneration` | 4 | 91.19 | 77.51 | **1.1764×** |
+| `DistillGPT2` | 16 | 87.95 | 76.08 | **1.1562×** |
+| `AlbertForMaskedLM` | 4 | 228.60 | 199.63 | **1.1451×** |
+| `DistilBertForMaskedLM` | 128 | 74.74 | 69.01 | **1.0830×** |
+| `LayoutLMForMaskedLM` | 16 | 110.05 | 101.94 | **1.0795×** |
+| `PLBartForCausalLM` | 8 | 60.38 | 56.17 | **1.0751×** |
+| `BertForMaskedLM` | 16 | 69.21 | 66.39 | **1.0425×** |
 
 每轮对原生 eager 和 `torch_dvm` 各测量 30 次单步耗时，分别取中位数。
 端到端加速比为前者除以后者，计算时使用未舍入的数值。
