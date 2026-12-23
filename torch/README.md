@@ -32,18 +32,18 @@ You can cross-compile on a host without a GPU.
 | cu130 | `bash build.sh -t -c cu130` |
 | cu134 | `bash build.sh -t -c cu134` |
 
-For example, on Linux x86_64 with CPython 3.11, `torch==2.15.0+cu132` and CUDA Toolkit 13.2, run
+For example, on Linux x86_64 with CPython 3.11, `torch==2.16.0+cu132` and CUDA Toolkit 13.2, run
 
 ```bash
 bash build.sh -t
-python -m pip install dist/torch_dvm-<version>+pt2.15.0.cu132-cp311-cp311-linux_x86_64.whl
+python -m pip install dist/torch_dvm-<version>+pt2.16.0.cu132-cp311-cp311-linux_x86_64.whl
 ```
 
 With the official PyTorch wheel in this example, `torch_dvm` includes six native targets (`sm_75`, `sm_80`,
-`sm_86`, `sm_90`, `sm_100`, and `sm_120`). [PyTorch 2.15.0 wheel configuration](https://github.com/pytorch/pytorch/blob/v2.15.0/.ci/wheel/linux/build_env_setup.py#L67-L111)
+`sm_86`, `sm_90`, `sm_100`, and `sm_120`). [PyTorch 2.16.0 wheel configuration](https://github.com/pytorch/pytorch/blob/v2.16.0/.ci/wheel/linux/build_env_setup.py#L84-L87)
 
 Install the wheel path printed by your build. The installed version includes the PyTorch and CUDA
-versions, for example `2.12.0+pt2.15.0.cu132`. The wheel pins the PyTorch distribution it was built with.
+versions, for example `2.12.0+pt2.16.0.cu132`. The wheel pins the PyTorch distribution it was built with.
 
 ## Usage
 
@@ -113,21 +113,21 @@ Call `torch_dvm.flush()` before passing a pending tensor's data pointer to an ex
 ## Performance
 
 We compared native eager training with `torch_dvm` on the same NVIDIA A100 PCIe 40 GB GPU
-using PyTorch `2.15.0+cu132`. The PyTorch Hugging Face suite (`benchmarks/dynamo/huggingface.py`)
+using PyTorch `2.16.0+cu132`. The PyTorch Hugging Face suite (`benchmarks/dynamo/huggingface.py`)
 used its default batch sizes with `--training --performance --amp --disable-cudagraphs`.
 All nine models passed its accuracy check.
 
 | Model | Batch size | Native eager (ms/step) | `torch_dvm` (ms/step) | End-to-end speedup |
 | --- | ---: | ---: | ---: | ---: |
-| `GoogleFnet` | 16 | 110.55 | 85.65 | **1.2907×** |
-| `T5Small` | 4 | 92.51 | 75.66 | **1.2227×** |
-| `T5ForConditionalGeneration` | 4 | 92.46 | 75.70 | **1.2215×** |
-| `DistillGPT2` | 16 | 88.00 | 76.36 | **1.1524×** |
-| `AlbertForMaskedLM` | 4 | 229.54 | 201.16 | **1.1411×** |
-| `DistilBertForMaskedLM` | 128 | 74.84 | 69.01 | **1.0844×** |
-| `PLBartForCausalLM` | 8 | 60.45 | 56.25 | **1.0747×** |
-| `LayoutLMForMaskedLM` | 16 | 112.13 | 104.40 | **1.0740×** |
-| `BertForMaskedLM` | 16 | 69.30 | 66.14 | **1.0477×** |
+| `GoogleFnet` | 16 | 110.27 | 85.46 | **1.2902×** |
+| `T5Small` | 4 | 91.34 | 77.18 | **1.1835×** |
+| `T5ForConditionalGeneration` | 4 | 91.19 | 77.51 | **1.1764×** |
+| `DistillGPT2` | 16 | 87.95 | 76.08 | **1.1562×** |
+| `AlbertForMaskedLM` | 4 | 228.60 | 199.63 | **1.1451×** |
+| `DistilBertForMaskedLM` | 128 | 74.74 | 69.01 | **1.0830×** |
+| `LayoutLMForMaskedLM` | 16 | 110.05 | 101.94 | **1.0795×** |
+| `PLBartForCausalLM` | 8 | 60.38 | 56.17 | **1.0751×** |
+| `BertForMaskedLM` | 16 | 69.21 | 66.39 | **1.0425×** |
 
 In each round, we take the median of 30 step times for each mode.
 Speedup is calculated by dividing the native eager median by the `torch_dvm` median, using unrounded values.
