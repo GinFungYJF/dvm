@@ -2225,12 +2225,22 @@ void _SplitKernel::Split(NDObject *root, NDObject *dom, uint64_t pattern) {
       }
       NDObject *load;
       if (input->IsLoad()) {
-        auto ac = static_cast<NDAccess *>(input);
-        load = new NDLoad(nullptr, ac->shape_ref_, ac->type_id_);
         ASSERT(input->CheckFlag(OBJ_FLAG_EAGER));
+        auto ac = static_cast<NDAccess *>(input);
+        if (input->obj_id_ == kViewLoad) {
+          auto stride = static_cast<NDViewLoad *>(input)->src_stride_ref_;
+          auto view = new NDViewLoad(nullptr, ac->shape_ref_, stride, ac->type_id_);
+          view->Normalize(a->objects_);
+          view->ViewUpdate(ac->offset_bytes_);
+          area->pattern_ |= EagerArea::kPatView;
+          load = view;
+        } else {
+          ASSERT(input->obj_id_ == kLoad);
+          load = new NDLoad(nullptr, ac->shape_ref_, ac->type_id_);
+          load->Normalize(a->objects_);
+        }
         SetStore(load, input);  // TRICK: force load entry wss alloc as swap load to update its gm
         SetStoreSize(ac, 0);
-        load->Normalize(a->objects_);
         objects_.push_back(load);
       } else {
         load = Exchange(input, area->area_id_);

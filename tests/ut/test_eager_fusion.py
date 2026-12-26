@@ -880,6 +880,19 @@ def test_eager_broadcast_store_reuse():
     assert (t.run_check())
 
 @arg_mark(plat_marks=['platform_ascend910b'], level_mark='level0', card_mark='onecard', essential_mark='essential')
+@pytest.mark.parametrize("mode", ["eager:unify_ws", "split:unify_ws"])
+def test_eager_strided_input_reload(mode):
+    """Two differently shaped outputs read the same stepped slice."""
+    t = Tester(mode)
+    data = np.arange(8 * 32, dtype=np.float32).reshape(8, 32)
+    bias = np.ones((3, 8, 16), np.float32)
+    x = t.view_load([8, 16], [32, 2], data)
+    t.store_expect(t.mul(x, 0.5), data[:, ::2] * 0.5)
+    t.store_expect(t.add(x, t.load(bias)), data[:, ::2] + bias)
+    assert t.run_check()
+
+
+@arg_mark(plat_marks=['platform_ascend910b'], level_mark='level0', card_mark='onecard', essential_mark='essential')
 @pytest.mark.mix
 def test_eager_cv_with_view_load():
     t = Tester("eager")
