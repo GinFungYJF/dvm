@@ -1439,7 +1439,8 @@ void NDViewLoad::Dump(bool verbose, std::ostringstream &oss) {
 
 void NDViewStore::DimChanged(NDObject *op) {
   auto store = static_cast<NDViewStore *>(op);
-  RemapViewStride(store, store->nd_.dims(), store->dst_stride_ref_->data, store->dst_stride_);
+  // The logical shape excludes the padding in a PadStore's destination.
+  RemapViewStride(store->lhs_, store->nd_.dims(), store->dst_stride_ref_->data, store->dst_stride_);
 }
 
 void NDViewStore::Normalize(std::vector<NDObject *> &run_ops) {

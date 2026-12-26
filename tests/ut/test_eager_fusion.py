@@ -893,6 +893,50 @@ def test_eager_strided_input_reload(mode):
 
 
 @arg_mark(plat_marks=['platform_ascend910b'], level_mark='level0', card_mark='onecard', essential_mark='essential')
+@pytest.mark.parametrize("mode, inplace", [("eager:unify_ws", True), ("split:unify_ws", False)])
+def test_eager_inplace_view_reload(mode, inplace):
+    """Keep the copy on the view output and share the dense result across consumers."""
+    t = Tester(mode)
+    data = np.arange(16 * 16, dtype=np.float32).reshape(16, 16)
+    value = t.mul(t.load(data), 0.5)
+    store = t.view_store_expect(value, [1, 16], (data * 0.5).T)
+    if inplace:
+        t.set_store_inplace(store)
+    for n in (2, 3):
+        bias = np.ones((n, 16, 16), np.float32)
+        t.store_expect(t.add(value, t.load(bias)), data * 0.5 + bias)
+    assert "ViewStore" in t.dump_r()
+    assert t.run_check()
+    assert t.dump().count("= Copy(") == 1
+
+
+@arg_mark(plat_marks=['platform_ascend910b'], level_mark='level0', card_mark='onecard', essential_mark='essential')
+@pytest.mark.parametrize("axis", [0, 2])
+def test_eager_reduce_view_reload(axis):
+    t = Tester("eager:unify_ws")
+    data = np.arange(8 ** 3, dtype=np.float32).reshape(8, 8, 8)
+    value = t.sum(t.load(data), [axis], False)
+    expected = data.sum(axis=axis)
+    t.view_store_expect(value, [1, 8], expected.T, eps=0)
+    bias = np.ones((2, 8, 8), np.float32)
+    t.store_expect(t.add(value, t.load(bias)), expected + bias, eps=0)
+    assert t.run_check()
+
+
+@arg_mark(plat_marks=['platform_ascend910b'], level_mark='level0', card_mark='onecard', essential_mark='essential')
+def test_split_pad_store_reload():
+    t = Tester("split:unify_ws")
+    data = np.arange(8 ** 3, dtype=np.float32).reshape(8, 8, 8)
+    value = t.sum(t.load(data), [2], False)
+    expected = data.sum(axis=2)
+    padded = t.pad_store(value, 8)
+    bias = np.ones((2, 8, 8), np.float32)
+    t.store_expect(t.add(value, t.load(bias)), expected + bias, eps=0)
+    assert t.run_check()
+    np.testing.assert_array_equal(t.output(padded)[:, :8], expected)
+
+
+@arg_mark(plat_marks=['platform_ascend910b'], level_mark='level0', card_mark='onecard', essential_mark='essential')
 @pytest.mark.mix
 def test_eager_cv_with_view_load():
     t = Tester("eager")

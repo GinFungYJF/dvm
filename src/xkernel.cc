@@ -2472,8 +2472,9 @@ class ReduceAffiner {
           dims[i] = 1;
         }
       }
-      op->DimChanged();
     }
+    // A ViewStore shares its input's dimensions but has its own strides.
+    op->DimChanged();
   }
   int begin_;
   int size_;

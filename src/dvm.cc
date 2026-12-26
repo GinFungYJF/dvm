@@ -1770,7 +1770,8 @@ NDObject *Kernel::Store(void *addr, NDObject *input) {
 }
 
 NDObject *Kernel::Store(void *addr, NDObject *input, IntArrayRef *stride) {
-  if (input->IsLoad()) {
+  // Give the view its own producer before splitting so other areas can load the dense result.
+  if (input->IsLoad() || kernel_->IsSplit()) {
     input = Copy(input);
   }
   NDObject *obj = new NDViewStore(addr, input, stride);
@@ -1779,6 +1780,9 @@ NDObject *Kernel::Store(void *addr, NDObject *input, IntArrayRef *stride) {
 }
 
 NDObject *Kernel::PadStore(void *addr, NDObject *input, int64_t pad_size) {
+  if (kernel_->IsSplit()) {
+    input = Copy(input);
+  }
   NDObject *obj = new NDPadStore(addr, input, pad_size);
   kernel_->Append(obj);
   return obj;
