@@ -1757,6 +1757,9 @@ class EagerArea {
 
   bool FuseCheck(EagerArea *a, const std::vector<NDObject **> &exchanges) {
     ASSERT(dom_ != nullptr);
+    if ((pattern_ & kPatCubeVec) && a->pattern_) {
+      return false;
+    }
     const auto &dom_nd = dom_->nd_;
     const auto &op_nd = a->dom_->nd_;
     if (dom_nd.size() != op_nd.size()) {
@@ -2142,12 +2145,16 @@ void _SplitKernel::Split(NDObject *root, NDObject *dom, uint64_t pattern) {
         area->pattern_ |= EagerArea::kPatView; 
       }
     } else {
-      op->ForInput([this, kidx, &stack](NDObject *&input) {
+      op->ForInput([this, kidx, area, &stack](NDObject *&input) {
         auto idx = GetArea(input);
         if (idx < 0) {
           SetArea(input, kidx);
           stack.push_back(input);
         } else if (idx != kidx) {
+          // A shared view is reloaded after fusion, so mark it before visiting the cube operand.
+          if (input->obj_id_ == kViewLoad) {
+            area->pattern_ |= EagerArea::kPatView;
+          }
           exchange_cache_.push_back(&input);
         }
       });
@@ -2232,7 +2239,6 @@ void _SplitKernel::Split(NDObject *root, NDObject *dom, uint64_t pattern) {
           auto view = new NDViewLoad(nullptr, ac->shape_ref_, stride, ac->type_id_);
           view->Normalize(a->objects_);
           view->ViewUpdate(ac->offset_bytes_);
-          area->pattern_ |= EagerArea::kPatView;
           load = view;
         } else {
           ASSERT(input->obj_id_ == kLoad);
@@ -2259,9 +2265,12 @@ void _SplitKernel::Append(NDObject *obj) {
     obj->Normalize(objects_);
     auto src = obj->lhs_;
     auto area_id = GetArea(src);
+    const bool view = obj->obj_id_ == kViewStore;
     if (area_id == -1) {
-      Split(src, src);
+      Split(src, src, view ? EagerArea::kPatView : 0);
       area_id = GetArea(src);
+    } else if (view) {
+      areas_[area_id].second->pattern_ |= EagerArea::kPatView;
     }
     SetStore(src, obj);
     InitStoreInfo(obj, area_id);

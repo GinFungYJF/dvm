@@ -938,6 +938,25 @@ def test_split_pad_store_reload():
 
 @arg_mark(plat_marks=['platform_ascend910b'], level_mark='level0', card_mark='onecard', essential_mark='essential')
 @pytest.mark.mix
+@pytest.mark.parametrize("mm_first, reuse_input", [(True, False), (False, False), (True, True)])
+def test_eager_matmul_saved_view_order(mm_first, reuse_input):
+    """Check both operand orders and direct reuse of the original view."""
+    t = Tester("eager:unify_ws")
+    data = (np.arange(32 * 64) % 23).reshape(32, 64).astype(np.float16)
+    eye = np.eye(32, dtype=np.float16)
+    mm = t.matmul(t.load(eye), t.load(eye), False, False)
+    view = t.view_load([32, 32], [64, 2], data)
+    saved = t.mul(view, 0.5)
+    expected = data[:, ::2] * 0.5
+    t.store_expect(saved, expected)
+    other = view if reuse_input else saved
+    result = t.add(mm, other) if mm_first else t.add(other, mm)
+    t.store_expect(result, eye + (data[:, ::2] if reuse_input else expected))
+    assert t.run_check()
+
+
+@arg_mark(plat_marks=['platform_ascend910b'], level_mark='level0', card_mark='onecard', essential_mark='essential')
+@pytest.mark.mix
 def test_eager_cv_with_view_load():
     t = Tester("eager")
     a = np.random.normal(0, 0.01, [1024, 1024]).astype(np.float16)
