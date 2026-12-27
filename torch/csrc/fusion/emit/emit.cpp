@@ -287,12 +287,6 @@ EmitResult EmitBinary(EmitCtx &ctx, dvm::BinaryType op, const at::Tensor &a,
       return std::nullopt;
   }
 
-  if ((op == dvm::kMaximum || op == dvm::kMinimum) && IsFloatDtype(a)) {
-    // The VM comparison selects b when a is NaN. ATen propagates either NaN.
-    auto nan = kernel.Binary<dvm::kNotEqual>(la, la);
-    res = kernel.Select(nan, la, res);
-  }
-
   at::Tensor out = AllocateLike(*out_shape, dtype, a);
   ctx.k->Write(out, res);
   return out;

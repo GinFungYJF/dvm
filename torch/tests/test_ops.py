@@ -148,8 +148,22 @@ def test_bfloat16_cast_preserves_view_strides():
 
 
 @arg_mark(plat_marks=['platform_gpu'], level_mark='level0', card_mark='onecard', essential_mark='essential')
-@pytest.mark.parametrize("op,dtype", [("maximum", torch.float16), ("minimum", torch.bfloat16),
-                                      ("minimum", torch.float32), ("maximum", torch.int32)])
+@pytest.mark.parametrize("dtype", [torch.float32, torch.float16, torch.bfloat16])
+def test_relu_preserves_nan(dtype):
+    x = torch.tensor([float("nan"), -2., 0., float("nan"), 2.], device="cuda", dtype=dtype)
+    check_fusion(torch.relu, x, graphs={1: 1})
+
+
+@arg_mark(plat_marks=['platform_gpu'], level_mark='level0', card_mark='onecard', essential_mark='essential')
+@pytest.mark.parametrize("lower,upper", [(-1., None), (None, 1.), (-1., 1.)])
+def test_clamp_preserves_nan(lower, upper):
+    x = torch.tensor([float("nan"), -2., 0., 2., float("inf")], device="cuda", dtype=torch.float32)
+    check_fusion(lambda t: torch.clamp(t, min=lower, max=upper), x, graphs={1: 1})
+
+
+@arg_mark(plat_marks=['platform_gpu'], level_mark='level0', card_mark='onecard', essential_mark='essential')
+@pytest.mark.parametrize("op", ["minimum", "maximum"])
+@pytest.mark.parametrize("dtype", [torch.float16, torch.bfloat16, torch.float32, torch.int32])
 def test_minmax(op, dtype):
     if dtype == torch.int32:
         a, b = [-3, 1, 0], [2, -1, 0]

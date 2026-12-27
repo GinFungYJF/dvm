@@ -407,32 +407,39 @@ struct DivOp {
     return PackedFromFloat2(x.x / y.x, x.y / y.y);
   }
 };
+// An unordered comparison already selects a NaN on the right. Preserve a NaN on the left too.
 struct MinOp {
+  __device__ __forceinline__ float operator()(float a, float b) const {
+    return (isnan(a) || a < b) ? a : b;
+  }
   template <typename T>
   __device__ __forceinline__ T operator()(T a, T b) const {
     return a < b ? a : b;
   }
   __device__ __forceinline__ __half2 operator()(__half2 a, __half2 b) const {
     float2 x = PackedToFloat2(a), y = PackedToFloat2(b);
-    return PackedFromFloat2(x.x < y.x ? x.x : y.x, x.y < y.y ? x.y : y.y);
+    return PackedFromFloat2((*this)(x.x, y.x), (*this)(x.y, y.y));
   }
   __device__ __forceinline__ Bf16x2 operator()(Bf16x2 a, Bf16x2 b) const {
     float2 x = PackedToFloat2(a), y = PackedToFloat2(b);
-    return PackedFromFloat2Bf16(x.x < y.x ? x.x : y.x, x.y < y.y ? x.y : y.y);
+    return PackedFromFloat2Bf16((*this)(x.x, y.x), (*this)(x.y, y.y));
   }
 };
 struct MaxOp {
+  __device__ __forceinline__ float operator()(float a, float b) const {
+    return (isnan(a) || a > b) ? a : b;
+  }
   template <typename T>
   __device__ __forceinline__ T operator()(T a, T b) const {
     return a > b ? a : b;
   }
   __device__ __forceinline__ __half2 operator()(__half2 a, __half2 b) const {
     float2 x = PackedToFloat2(a), y = PackedToFloat2(b);
-    return PackedFromFloat2(x.x > y.x ? x.x : y.x, x.y > y.y ? x.y : y.y);
+    return PackedFromFloat2((*this)(x.x, y.x), (*this)(x.y, y.y));
   }
   __device__ __forceinline__ Bf16x2 operator()(Bf16x2 a, Bf16x2 b) const {
     float2 x = PackedToFloat2(a), y = PackedToFloat2(b);
-    return PackedFromFloat2Bf16(x.x > y.x ? x.x : y.x, x.y > y.y ? x.y : y.y);
+    return PackedFromFloat2Bf16((*this)(x.x, y.x), (*this)(x.y, y.y));
   }
 };
 struct DivLeftOp {
