@@ -12,7 +12,11 @@ OBJ = ops.o ops_m.o ops_c.o kernel.o xkernel.o gkernel.o code.o dvm.o schedule.o
 
 ifeq ($(DVM_ARCH),gpu)
 CUDA_HOME ?= /usr/local/cuda
-CUDA_ARCH ?= sm_70
+NVCC ?= $(CUDA_HOME)/bin/nvcc
+ifeq ($(origin CUDA_ARCH),undefined)
+# Keep Volta support where available. CUDA 13 dropped targets below sm_75.
+CUDA_ARCH := $(if $(filter sm_70,$(shell $(NVCC) --list-gpu-code)),sm_70,sm_75)
+endif
 CUDA_ARCH_FLAGS = -arch=$(CUDA_ARCH)
 ifeq ($(filter-out sm_%,$(CUDA_ARCH)),)
 # Keep the first target's usual PTX fallback and add native code for each additional SM.
@@ -20,7 +24,6 @@ CUDA_EXTRA_ARCHS := $(wordlist 2,$(words $(CUDA_ARCH)),$(CUDA_ARCH))
 CUDA_ARCH_FLAGS = -arch=$(firstword $(CUDA_ARCH)) \
                   $(foreach sm,$(CUDA_EXTRA_ARCHS),-gencode=arch=$(patsubst sm_%,compute_%,$(sm)),code=$(sm))
 endif
-NVCC ?= $(CUDA_HOME)/bin/nvcc
 CUDA_TARGET_DIR := $(CUDA_HOME)/targets/$(shell uname -m)-linux
 CUDA_INCLUDE_DIR ?= $(if $(wildcard $(CUDA_HOME)/include/cuda_runtime.h),$(CUDA_HOME)/include,$(CUDA_TARGET_DIR)/include)
 CUDA_LIB_DIR ?= $(if $(wildcard $(CUDA_HOME)/lib64/libcudart.so),$(CUDA_HOME)/lib64,$(CUDA_HOME)/lib)
