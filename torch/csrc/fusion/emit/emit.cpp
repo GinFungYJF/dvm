@@ -172,6 +172,18 @@ dvm::NDObject *ScaledAddSub(GraphKernel &graph, dvm::BinaryType op, dvm::NDObjec
   return kernel.Cast(result, dtype);
 }
 
+dvm::NDObject *MulScalar(dvm::Kernel &kernel, dvm::NDObject *input, float scalar) {
+  // The VM encodes the scalar in the input dtype. Match ATen's FP32 opmath
+  // when that would round the multiplier before the product.
+  const auto dtype = dvm::Kernel::GetDType(input);
+  if ((dtype == dvm::kFloat16 && static_cast<float>(at::Half(scalar)) != scalar) ||
+      (dtype == dvm::kBFloat16 && static_cast<float>(at::BFloat16(scalar)) != scalar)) {
+    auto *product = kernel.Binary<dvm::kMul>(kernel.Cast(input, dvm::kFloat32), scalar);
+    return kernel.Cast(product, dtype);
+  }
+  return kernel.Binary<dvm::kMul>(input, scalar);
+}
+
 dvm::NDObject *ScaledAddSubScalar(dvm::Kernel &kernel, dvm::BinaryType op,
                                   dvm::NDObject *left, float right, double factor) {
   const auto dtype = dvm::Kernel::GetDType(left);
@@ -311,7 +323,7 @@ EmitResult EmitBinaryScalar(EmitCtx &ctx, dvm::BinaryType op, const at::Tensor &
       res = ScaledAddSubScalar(kernel, op, la, constant, *scale);
       break;
     case dvm::kMul:
-      res = kernel.Binary<dvm::kMul>(la, constant);
+      res = MulScalar(kernel, la, constant);
       break;
     case dvm::kDiv:
       res = DivideByScalar(kernel, la, constant, a.scalar_type());
@@ -419,7 +431,7 @@ EmitResult EmitBinaryScalarLhs(EmitCtx &ctx, dvm::BinaryType op, const at::Scala
   if (!scale) {
     return std::nullopt;
   }
-  const float constant = IsAddSub(op) ? FloatOperand(a) : a.toFloat();
+  const float constant = (IsAddSub(op) || op == dvm::kMul) ? FloatOperand(a) : a.toFloat();
   const auto out_shape = b.sizes();
   dvm::NDObject *lb = ctx.k->Read(b);
   auto &kernel = ctx.k->GetKernel();
@@ -433,7 +445,7 @@ EmitResult EmitBinaryScalarLhs(EmitCtx &ctx, dvm::BinaryType op, const at::Scala
       break;
     }
     case dvm::kMul:
-      res = kernel.Binary<dvm::kMul>(constant, lb);
+      res = MulScalar(kernel, lb, constant);
       break;
     case dvm::kDiv:
       res = kernel.Binary<dvm::kDiv>(constant, lb);

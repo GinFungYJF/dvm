@@ -195,9 +195,19 @@ def test_aten_mul_scalar(dtype, scalar, graphs):
 
 
 @arg_mark(plat_marks=['platform_gpu'], level_mark='level0', card_mark='onecard', essential_mark='essential')
+@pytest.mark.parametrize("dtype", [torch.float16, torch.bfloat16])
+def test_scalar_mul_preserves_opmath_precision(dtype):
+    # Rounding 0.2 before multiplication changes 3 * 0.2 in FP16 and 9 * 0.2 in BF16.
+    x = torch.tensor([3., 9.], device="cuda", dtype=dtype)
+    scalar = torch.tensor(0.2)
+    check_fusion(lambda: (x * 0.2, scalar * x, torch.ops.aten.mul.Scalar(x, 0.2) - 1), graphs={4: 1})
+
+
+@arg_mark(plat_marks=['platform_gpu'], level_mark='level0', card_mark='onecard', essential_mark='essential')
 def test_scalar_mul_overflow():
     x = torch.tensor([0., 1., -1., float("inf")], device="cuda")
     check_fusion(torch.ops.aten.mul.Scalar, x, 1e300)
+    check_fusion(torch.mul, torch.tensor(1e300, dtype=torch.float64), x, graphs={1: 1})
 
 
 @arg_mark(plat_marks=['platform_gpu'], level_mark='level0', card_mark='onecard', essential_mark='essential')
