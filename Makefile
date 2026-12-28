@@ -14,15 +14,19 @@ ifeq ($(DVM_ARCH),gpu)
 CUDA_HOME ?= /usr/local/cuda
 NVCC ?= $(CUDA_HOME)/bin/nvcc
 ifeq ($(origin CUDA_ARCH),undefined)
-# Keep Volta support where available. CUDA 13 dropped targets below sm_75.
-CUDA_ARCH := $(if $(filter sm_70,$(shell $(NVCC) --list-gpu-code)),sm_70,sm_75)
+# Prefer Volta when available, otherwise use the first SM reported by nvcc.
+NVCC_SM_CODES := $(filter sm_%,$(shell $(NVCC) --list-gpu-code))
+CUDA_ARCH := $(or $(filter sm_70,$(NVCC_SM_CODES)),$(firstword $(NVCC_SM_CODES)))
 endif
-CUDA_ARCH_FLAGS = -arch=$(CUDA_ARCH)
-ifeq ($(filter-out sm_%,$(CUDA_ARCH)),)
+ifeq ($(strip $(CUDA_ARCH)),)
+CUDA_ARCH_FLAGS = $(error No CUDA target found. Check NVCC or set CUDA_ARCH explicitly)
+else ifeq ($(filter-out sm_%,$(CUDA_ARCH)),)
 # Keep the first target's usual PTX fallback and add native code for each additional SM.
 CUDA_EXTRA_ARCHS := $(wordlist 2,$(words $(CUDA_ARCH)),$(CUDA_ARCH))
 CUDA_ARCH_FLAGS = -arch=$(firstword $(CUDA_ARCH)) \
                   $(foreach sm,$(CUDA_EXTRA_ARCHS),-gencode=arch=$(patsubst sm_%,compute_%,$(sm)),code=$(sm))
+else
+CUDA_ARCH_FLAGS = -arch=$(CUDA_ARCH)
 endif
 CUDA_TARGET_DIR := $(CUDA_HOME)/targets/$(shell uname -m)-linux
 CUDA_INCLUDE_DIR ?= $(if $(wildcard $(CUDA_HOME)/include/cuda_runtime.h),$(CUDA_HOME)/include,$(CUDA_TARGET_DIR)/include)
