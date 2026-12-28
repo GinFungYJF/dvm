@@ -188,6 +188,10 @@ DVM 的发布计划为每季度一个稳定版。维护者从 `master` 选定提
 开发环境、验证与评审流程见[贡献指南](CONTRIBUTING.zh.md)。
 较大特性请先通过 [Issue](https://github.com/mindspore-ai/dvm/issues/new/choose) 讨论方案，再开始实现。
 
+### DVM SIG
+
+欢迎加入 [DVM SIG](https://www.mindspore.cn/sig/DVM)，与社区开发者讨论 DVM 的技术方向，交流算子融合、运行时编译和性能优化的实践经验。
+
 ---
 
 <a id="technical-reports"></a>
