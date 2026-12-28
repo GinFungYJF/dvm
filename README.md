@@ -204,6 +204,11 @@ or execution optimizations. Start with the [Contribution Guide](CONTRIBUTING.md)
 and the review workflow. Discuss substantial features in an [issue](https://github.com/mindspore-ai/dvm/issues/new/choose)
 before implementation.
 
+### DVM SIG
+
+Join the [DVM SIG](https://www.mindspore.cn/sig/DVM) to discuss DVM's technical direction with other developers
+in the community and share practical experience with operator fusion, runtime compilation, and performance tuning.
+
 ---
 
 <a id="technical-reports"></a>
