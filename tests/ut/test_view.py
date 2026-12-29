@@ -548,3 +548,17 @@ def test_view_load_x_mixed_gather_workspace(dtype):
         expected = ref if expected is None else expected + ref
     t.store_expect(result, expected, 0)
     assert t.run_check()
+
+
+@arg_mark(plat_marks=['platform_ascend910b'], level_mark='level0', card_mark='onecard', essential_mark='essential')
+@pytest.mark.skipif(dvm.Device.arch() != 'AscendC310', reason='C310 transpose load scheduling')
+@pytest.mark.parametrize("rows, width", [(4, 8), (1, 257)])
+def test_view_transpose_compare(rows, width):
+    t = Tester("eager:unify_ws")
+    data = (np.arange(rows * width * 64) % 13 - 5).reshape(rows, width, 64).astype(np.float32)
+    x = t.view_load([64, rows, width], [1, width * 64, 64], data)
+    expected = (data.transpose(2, 0, 1) > 0).copy()
+    t.store_expect(t.greater(x, t.full(0, [1], "float32")), expected)
+    assert t.run_check()
+    if width == 257:
+        assert 'view_store_x.1.' in t.das()

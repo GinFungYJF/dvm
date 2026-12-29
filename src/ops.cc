@@ -1010,7 +1010,6 @@ uint64_t NDLoad::EmitView(VectorKernel &k) {
     op.h_fractal = fold_dim[1];
     // Overlapping rows can have a negative gap. Keep it in the 32-bit field below the opcode.
     op.w_gap = static_cast<uint32_t>(fold_stride[0] - op.h_fractal * item_size);
-    op.row_stride_blocks = op.item_size == 2 || op.w_fractal <= 8 ? 1 : 2;
     op.is_width_iter = 0;
     if (tile_start > 2) {
       op.iter_size = fold_dim[2];
@@ -1034,7 +1033,12 @@ uint64_t NDLoad::EmitView(VectorKernel &k) {
       op.ws = GetDynXBufBegin(k, this);
       op.ws_size = std::min((g_system.LocalMemSize() - op.ws) / (512 * 3), op.iter_size);
       ASSERT(op.ws_size);
+      op.row_stride_blocks = op.item_size == 2 || op.w_fractal <= 8 ? 1 : 2;
     } else {
+      // Mixed-width consumers can pad UB rows beyond the minimum block alignment.
+      const uint64_t row_stride_bytes = ndd_.stride(0) * item_size;
+      ASSERT(op.h_fractal == 1 || row_stride_bytes % SIMD_BLOCK_SIZE == 0);
+      op.row_stride_blocks = row_stride_bytes / SIMD_BLOCK_SIZE;
       op.ws = 0;
       op.ws_size = 0;
     }
@@ -1747,7 +1751,8 @@ uint64_t NDStore::EmitView(VectorKernel &k, uint64_t *insn) {
   fold_stride.resize(fold_idx + 1);
   int64_t item_size = ITEM_SIZE[type_id_];
   if (fold_stride[0] != item_size) {
-    EXCEPTION_IF(item_size != 2 && item_size != 4, "view store x only support itemsize 2\4");
+    const bool store_bool = type_id_ == kBool && g_system.Arch() == kAiCore_C310;
+    EXCEPTION_IF(item_size != 2 && item_size != 4 && !store_bool, "Unsupported data type for ViewStoreX");
     ASSERT(fold_stride[0] != 0);
     vViewStoreX op;
     op.xn = lhs_->xbuf_;

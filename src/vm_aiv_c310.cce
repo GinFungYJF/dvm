@@ -1900,7 +1900,7 @@ __aicore_inline__ void ViewLoadTImpl(bcodeptr_t pc, const vViewLoadT &op, uint64
   // broadcast W stride (w_gap == -H * sizeof(T)) is reconstructed as zero.
   uint32_t w_stride_bytes = static_cast<uint32_t>(op.w_gap + op.h_fractal * sizeof(T));
   constexpr uint64_t block_items = 32 / sizeof(T);
-  uint64_t dst_w_stride = CeilDiv(op.w_fractal, block_items) * block_items;
+  const uint64_t dst_w_stride = op.row_stride_blocks * block_items;
   uint64_t w_stride = ((static_cast<uint64_t>(w_stride_bytes) / sizeof(T)) << 20) | 1;
   uint64_t h_stride = (1UL << 20) | dst_w_stride;
   uint64_t iter_stride = ((op.iter_stride / sizeof(T)) << 20) | (dst_w_stride * op.h_fractal);
