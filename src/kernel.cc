@@ -27,6 +27,41 @@
 #include "msprof.h"
 
 namespace dvm {
+void Inspector::DimRank(const char *tag, size_t n, bool allow_zero) {
+  if (n == 0) {
+    if (!allow_zero) {
+      Error("DimRank") << tag << " rank is 0.\n";
+    }
+  } else if (n > DimArray::kMaxDimSize) {
+    Error("DimRank") << tag << " rank " << n << " > " << DimArray::kMaxDimSize << ".\n";
+  }
+}
+
+void Inspector::DimRank(const char *tag, const IntArrayRef *ref, bool allow_zero) {
+  DimRank(tag, ref == nullptr ? size_t{0} : ref->size, allow_zero);
+}
+
+void Inspector::Axis(const char *tag, int axis, size_t rank) {
+  if (rank == 0) {
+    Error("DimAxis") << tag << " rank is 0.\n";
+    return;
+  }
+  int a = axis >= 0 ? axis : axis + static_cast<int>(rank);
+  if (a < 0 || static_cast<size_t>(a) >= rank) {
+    Error("DimAxis") << tag << " axis " << axis << " out of range for rank " << rank << ".\n";
+  }
+}
+
+void Inspector::SliceIndex(const char *tag, const char *name, int64_t raw, int64_t dim_size, bool clamp_high) {
+  if (dim_size < 0) {
+    return;
+  }
+  int64_t v = raw >= 0 ? raw : raw + dim_size;
+  if (v < 0 || (!clamp_high && v > dim_size)) {
+    Error("DimValue") << tag << " " << name << " " << raw << " out of range for dim size " << dim_size << ".\n";
+  }
+}
+
 class IdleCleanWrap : public CodeWrap {
  public:
   ~IdleCleanWrap() override { Clear(); }

@@ -42,6 +42,10 @@ class Inspector {
     oss_ << "[E][" << type << "] ";
     return oss_;
   }
+  void DimRank(const char *tag, size_t n, bool allow_zero = false);
+  void DimRank(const char *tag, const IntArrayRef *ref, bool allow_zero = false);
+  void Axis(const char *tag, int axis, size_t rank);
+  void SliceIndex(const char *tag, const char *name, int64_t raw, int64_t dim_size, bool clamp_high);
   std::ostringstream oss_;
 };
 
