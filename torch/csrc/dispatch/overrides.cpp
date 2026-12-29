@@ -157,9 +157,9 @@ const OpKey kToCopy{"aten::_to_copy", ""};
 const OpKey kSoftmaxBackward{"aten::_softmax_backward_data", ""};
 
 // Two scalar tensors can promote even when only one is on CUDA.
-bool ScalarPromotesAddSub(dvm::BinaryType op, const at::Tensor &device, const at::Tensor &scalar) {
-  return (op == dvm::kAdd || op == dvm::kSub) && device.dim() == 0 && device.scalar_type() != scalar.scalar_type() &&
-         at::result_type(device, scalar) != device.scalar_type();
+bool ScalarPromotesResult(dvm::BinaryType op, const at::Tensor &device, const at::Tensor &scalar) {
+  return (op == dvm::kAdd || op == dvm::kSub || op == dvm::kMul) && device.dim() == 0 &&
+         device.scalar_type() != scalar.scalar_type() && at::result_type(device, scalar) != device.scalar_type();
 }
 
 /**
@@ -308,7 +308,7 @@ EmitResult DispatchBinary(const OpKey &key, dvm::BinaryType op, const at::Tensor
   // A Python scalar reaches the dispatcher as a 0-dim CPU tensor. It cannot be
   // loaded from device memory, but it folds into an immediate operand.
   if (IsWrappedScalar(b)) {
-    if (!Prepare(key, {a}, &k) || ScalarPromotesAddSub(op, a, b)) {
+    if (!Prepare(key, {a}, &k) || ScalarPromotesResult(op, a, b)) {
       return std::nullopt;
     }
     EmitCtx ctx{k};
@@ -318,7 +318,7 @@ EmitResult DispatchBinary(const OpKey &key, dvm::BinaryType op, const at::Tensor
     return EmitBinaryScalar(ctx, op, a, b.item(), alpha);
   }
   if (IsWrappedScalar(a)) {
-    if (!Prepare(key, {b}, &k) || ScalarPromotesAddSub(op, b, a)) {
+    if (!Prepare(key, {b}, &k) || ScalarPromotesResult(op, b, a)) {
       return std::nullopt;
     }
     EmitCtx ctx{k};
