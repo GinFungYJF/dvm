@@ -204,6 +204,18 @@ def test_scalar_mul_preserves_opmath_precision(dtype):
 
 
 @arg_mark(plat_marks=['platform_gpu'], level_mark='level0', card_mark='onecard', essential_mark='essential')
+@pytest.mark.parametrize("cpu_dtype", [torch.bfloat16, torch.float64])
+def test_mul_zero_dim_promotion(cpu_dtype):
+    x = torch.tensor(4.578125, device="cuda", dtype=torch.float16)
+    scalar = torch.tensor(0.2, dtype=cpu_dtype)
+    check_fusion(lambda: (x * scalar, scalar * x), graphs={})
+
+    # A Python number or a dimensioned CUDA input keeps the CUDA dtype.
+    vector = x.reshape(1).clone()
+    check_fusion(lambda: (x * 0.2, vector * scalar), graphs={2: 1})
+
+
+@arg_mark(plat_marks=['platform_gpu'], level_mark='level0', card_mark='onecard', essential_mark='essential')
 def test_scalar_mul_overflow():
     x = torch.tensor([0., 1., -1., float("inf")], device="cuda")
     check_fusion(torch.ops.aten.mul.Scalar, x, 1e300)
