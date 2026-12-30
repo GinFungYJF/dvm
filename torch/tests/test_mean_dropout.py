@@ -67,6 +67,56 @@ def test_broadcast_div_accumulate_dropout(shape, offset, direct_scalar, retain):
 
 
 @arg_mark(plat_marks=['platform_gpu'], level_mark='level0', card_mark='onecard', essential_mark='essential')
+def test_scalar_div_extends_only_matching_producer():
+    div = torch.ops.aten.div.Scalar
+    x = torch.randn(4, 5, 1, device="cuda")
+    check_fusion(div, x, 512, graphs={})
+    check_fusion(lambda: (x * 2, div(x, 512)), graphs={1: 1})
+    check_fusion(lambda: div(x * 2, 512), graphs={2: 1})
+    check_fusion(lambda: div(x * 2, -.25), graphs={2: 1})
+    for divisor in (3, 1. + 2.**-30, 2**54 + 1):
+        check_fusion(lambda: div(x * 2, divisor), graphs={1: 1})
+
+
+@arg_mark(plat_marks=['platform_gpu'], level_mark='level0', card_mark='onecard', essential_mark='essential')
+def test_expand_keeps_both_mul_producers_and_live_view():
+    grad = torch.randn(4, 5, 1, device="cuda")
+    x = torch.randn(4, 5, 128, device="cuda")
+
+    def run():
+        view = torch.ops.aten.div.Scalar(grad * 2, 128).expand_as(x)
+        return (x * 2) * view, view
+
+    check_fusion(run, graphs={4: 1})
+    check_fusion(run, graphs={2: 2}, disable_ops="expand")
+
+
+@arg_mark(plat_marks=['platform_gpu'], level_mark='level0', card_mark='onecard', essential_mark='essential')
+@pytest.mark.parametrize("swap", [False, True])
+def test_broadcast_mul_accumulate_dropout(swap):
+    grad = torch.randn(21, device="cuda")[1:].view(4, 5, 1).expand(4, 5, 33)
+    x = torch.randn(grad.shape, device="cuda")
+    mask = x > 0
+
+    def run():
+        acc = x.clone()
+        producer = 2. * x.pow(1.)
+        acc.add_(producer * grad if swap else grad * producer)
+        return dropout_backward(acc, mask, .5), acc
+
+    check_fusion(run, graphs={5: 1})
+
+
+@arg_mark(plat_marks=['platform_gpu'], level_mark='level0', card_mark='onecard', essential_mark='essential')
+def test_broadcast_mul_requires_dense_producer_and_compact_input():
+    x = torch.randn(4, 5, 33, device="cuda")
+    grad = torch.randn(4, 10, 1, device="cuda")
+    check_fusion(torch.mul, x, grad[:, :5].contiguous().expand_as(x), graphs={})
+    gapped = grad[:, ::2].expand_as(x)
+    check_fusion(lambda: (x * 2) * gapped, graphs={1: 1})
+
+
+@arg_mark(plat_marks=['platform_gpu'], level_mark='level0', card_mark='onecard', essential_mark='essential')
 def test_consecutive_dropout_backwards_keep_only_live_stores():
     x = torch.randn(4, 5, 1, device="cuda").expand(4, 5, 128)
     initial = torch.randn(x.shape, device="cuda")

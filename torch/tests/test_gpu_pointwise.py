@@ -106,6 +106,49 @@ def check_case(case, packed):
 
 @arg_mark(plat_marks=['platform_gpu'], level_mark='level0', card_mark='onecard', essential_mark='essential')
 @CUDA
+@pytest.mark.parametrize("width,keep", [(1024, ""), (512, "dropout"), (512, "wide"), (768, "grad"), (513, "")])
+def test_softmax_backward_cast_chain(width, keep):
+    shape = (8192, width)
+    grad = torch.randn(shape, device="cuda", dtype=torch.float16)
+    mask = torch.rand(shape, device="cuda") > .1
+    probabilities = torch.randn(shape, device="cuda").softmax(-1)
+    grad[0, 0], mask[0, 0] = torch.inf, False
+
+    def run():
+        dropped = torch.ops.aten.native_dropout_backward(grad, mask, 1 / .9)
+        wide = dropped.float()
+        dx = torch.ops.aten._softmax_backward_data(wide, probabilities, -1, torch.float32)
+        return dx.half(), {"dropout": dropped, "wide": wide, "grad": dx}.get(keep)
+
+    expected = run()
+    actual, kernels = profile(run, grad)
+    torch.testing.assert_close(actual, expected, rtol=0, atol=0, equal_nan=True)
+    packed = not keep and width == 1024 and os.getenv("DVM_GPU_POINTWISE") != "0"
+    assert any("dvm_vm_gpu_packed_row" in name for name in kernels) == packed
+    stats = torch_dvm.stats()
+    assert stats["graph_sizes"] == ({4: 1} if packed else {})
+    assert stats["flushes"] == int(packed) and stats["emitted"] == 4 * int(packed)
+    if packed:
+        assert len(kernels) == 1
+
+
+@arg_mark(plat_marks=['platform_gpu'], level_mark='level0', card_mark='onecard', essential_mark='essential')
+@CUDA
+def test_bool_load_without_reduction():
+    grad = torch.randn(31, 256, device="cuda")
+    mask = grad > 0
+
+    def run():
+        return torch.ops.aten.native_dropout_backward(grad * 2, mask, .5)
+
+    actual, kernels = profile(run, grad)
+    assert_signed_close(actual, run())
+    assert len(kernels) == 1
+    assert ("dvm_vm_gpu_packed_code" in kernels[0]) == (os.getenv("DVM_GPU_POINTWISE") != "0")
+
+
+@arg_mark(plat_marks=['platform_gpu'], level_mark='level0', card_mark='onecard', essential_mark='essential')
+@CUDA
 def test_sigmoid_pointwise():
     x = torch.linspace(-8, 8, 256, device="cuda")
     actual, kernels = profile(lambda: x.sigmoid() * x, x)

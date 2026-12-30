@@ -111,7 +111,7 @@ TORCH_DVM_FUSION="True disable_ops=relu" python example.py
 |---|---|
 | Flush before native dispatch, including operators outside the fusion registry | Uncovered operators consume uncomputed Pending tensors and silently produce incorrect results |
 | Check storage offset, shape, dtype and strides before reusing a graph input | Views of the same storage can read different elements |
-| `need_flush_for_writable` checks every operand, including read-only operands | `b` is still Pending in `a.add_(b)` |
+| Check both the destination and read-only inputs before an in-place write | An in-place write can overwrite a value the graph still needs |
 | Mandatory flush before host-read operators | `.item()` / `.cpu()` reads zeros from uncomputed storage |
 | Flush before Python Event / Stream synchronization APIs | Synchronization points precede Pending work that has not yet been submitted |
 | Disable fusion during capture | CUDA Graph replay repeats deferred work |
@@ -125,6 +125,19 @@ The following operators can join a fusion graph.
 `add` `sub` `mul` `div` `maximum` `minimum` `pow(Tensor,Scalar)` `neg` `relu`
 `sqrt` `rsqrt` `abs` `exp` `log` `reciprocal` `sigmoid` `tanh` `clamp` `round` `floor`
 `ceil` `trunc` `sum` `mean` `native_dropout_backward` `tanh_backward` `eq` `masked_fill` `masked_fill_` `add_`.
+
+For FP32 `mul`, either input can be a read-only view expanded along the last dimension of a contiguous
+tensor when the other input is a contiguous result of the current graph with the same shape.
+If the graph also produces the base tensor of the view, `expand` can keep both branches in the graph
+until `mul` combines them.
+For a contiguous FP32 input produced by the current graph, `aten::div.Scalar` can fuse when the
+divisor and its reciprocal are both exactly representable as normal FP32 values. Standalone calls stay in PyTorch.
+
+For a last-dimension softmax, the backward pass can fuse an optional dropout gradient, the
+FP32 softmax gradient calculation and the final FP16 cast. This requires a compatible reduction
+order and no live intermediate outputs. If a tensor or view still needs an intermediate value,
+`torch_dvm` materializes it through PyTorch. The graph statistics count the ATen operations in a
+successful VM launch, including the casts. An ATen fallback does not add a VM graph.
 
 Guards flush pending work before calling the original ATen kernel. Frequent operations
 use their ATen signatures directly to avoid boxing arguments.

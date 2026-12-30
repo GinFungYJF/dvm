@@ -2578,6 +2578,8 @@ enum vPwOpId : uint32_t {
   V_PW_AXPY,
   V_PW_BROADCASTS,
   V_PW_SIGMOID,
+  V_PW_SUM,
+  V_PW_ROUND_HALF,
 };
 
 struct vPwAccess {
@@ -2588,6 +2590,8 @@ struct vPwAccess {
     kAccBroadcastY,
     kAccBroadcastM,
     kAccBroadcastAll,
+    kAccDenseHalf,
+    kAccDenseBool,
   };
   uint32_t slot;
   uint32_t acc_type;
@@ -2716,12 +2720,15 @@ struct vPwAxpy {
 };
 
 struct vPwProgram {
+  static constexpr uint32_t kRowLanes = 8, kMaxRowSize = 1024;
   enum { HEAD_SIZE = 8 };
   enum { INSN_SIZE = 63 };
   enum { DTYPE_FP32 = 0, DTYPE_FP16, DTYPE_BF16 };
+  enum { MIXED_IO = 1, ROW_SUM = 2, FP32_SUM = 4 };
   uint8_t dtype;
   uint8_t lanes;
-  uint16_t insn_num;
+  uint8_t insn_num;
+  uint8_t flags;
   uint32_t elements;
   uint64_t code[INSN_SIZE];
 };

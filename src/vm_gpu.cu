@@ -110,8 +110,8 @@ __device__ __forceinline__ void ParallelFor(uint32_t count, F f) {
   }
 }
 
-template <uint32_t Width>
-__device__ __forceinline__ double SubWarpReduceSum(double value, unsigned mask) {
+template <uint32_t Width, typename T>
+__device__ __forceinline__ T SubWarpReduceSum(T value, unsigned mask) {
 #pragma unroll
   for (uint32_t offset = Width >> 1; offset > 0; offset >>= 1) {
     value += __shfl_down_sync(mask, value, offset, Width);
@@ -518,6 +518,9 @@ struct SigmoidOp {
 };
 struct RoundOp {
   __device__ __forceinline__ float operator()(float a) const { return nearbyintf(a); }
+};
+struct RoundHalfOp {
+  __device__ __forceinline__ float operator()(float a) const { return F16ToF32(F32ToF16(a)); }
 };
 struct FloorOp {
   __device__ __forceinline__ float operator()(float a) const { return floorf(a); }
@@ -3124,7 +3127,47 @@ __device__ __forceinline__ void ExecuteScalarBinary(bcodeptr_t pc, uint64_t head
   regs.WriteSlot(op.out_slot, ApplyScalarBinary(op.value, regs.ReadSlot(op.lhs_slot), f));
 }
 
-template <typename Value>
+template <typename T, uint32_t Lanes>
+struct alignas(sizeof(T) * Lanes) LanePack {
+  T lane[Lanes];
+};
+
+template <typename Src, uint32_t Lanes>
+__device__ __forceinline__ PointwiseValues<Lanes> LoadWidened(const vPwAccess &op, uint32_t index) {
+  using Pack = LanePack<typename Src::S, Lanes>;
+  auto packed = reinterpret_cast<const Pack *>(op.gm)[index / Lanes];
+  PointwiseValues<Lanes> value;
+#pragma unroll
+  for (uint32_t i = 0; i < Lanes; ++i) {
+    auto x = Src::get(packed.lane, i);
+    value.v[i] = SameType<Src, BoolTag>::value ? x != 0 : x;
+  }
+  return value;
+}
+
+// Assign a complete row to each block. Only the reduction crosses threads,
+// so the elementwise operands stay in registers across the broadcast.
+template <typename Acc, typename Value>
+__device__ __forceinline__ float SumRow(Value values, Value *row) {
+  row[threadIdx.x] = values;
+  __syncthreads();
+  auto *data = reinterpret_cast<float *>(row);
+  // Sum strided columns in order before the warp tree. Both precisions
+  // use the same lane mapping, even when the input was vector-loaded.
+  if (threadIdx.x < 32) {
+    Acc sum = 0;
+    for (uint32_t j = threadIdx.x; j < blockDim.x * Value::kLanes; j += 128) {
+#pragma unroll
+      for (int k = 0; k < 4; ++k) sum += data[j + k * 32];
+    }
+    sum = SubWarpReduceSum<32>(sum, 0xffffffffu);
+    if (threadIdx.x == 0) data[0] = static_cast<float>(sum);
+  }
+  __syncthreads();
+  return data[0];
+}
+
+template <typename Value, bool Mixed = false, bool Row = false>
 __device__ __forceinline__ void RunPointwise(const vPwProgram &program) {
   using Tag = typename Value::Tag;
   constexpr uint32_t Lanes = Value::kLanes;
@@ -3149,14 +3192,48 @@ __device__ __forceinline__ void RunPointwise(const vPwProgram &program) {
     switch (id) {
       case V_PW_LOAD: {
         auto op = decode_access();
+        if constexpr (Mixed) {
+          if (op.acc_type == vPwAccess::kAccDenseHalf) {
+            regs.WriteSlot(op.slot, LoadWidened<F16Tag, Lanes>(op, dense));
+            break;
+          }
+          if (op.acc_type == vPwAccess::kAccDenseBool) {
+            regs.WriteSlot(op.slot, LoadWidened<BoolTag, Lanes>(op, dense));
+            break;
+          }
+        }
         regs.WriteSlot(op.slot, Value::LoadAligned(op, dense));
         break;
       }
       case V_PW_STORE: {
         auto op = decode_access();
+        if constexpr (Mixed) {
+          if (op.acc_type == vPwAccess::kAccDenseHalf) {
+            auto value = regs.ReadSlot(op.slot);
+            using Pack = LanePack<F16Tag::S, Lanes>;
+            Pack half;
+#pragma unroll
+            for (uint32_t k = 0; k < Lanes; ++k) F16Tag::set(half.lane, k, value.v[k]);
+            reinterpret_cast<Pack *>(op.gm)[dense / Lanes] = half;
+            break;
+          }
+        }
         regs.ReadSlot(op.slot).StoreAligned(op, dense);
         break;
       }
+      case V_PW_SUM:
+        if constexpr (Row) {
+          vPwUnary op;
+          op.Decode(pc, head, op);
+          auto input = regs.ReadSlot(op.in_slot);
+          __shared__ Value row[vPwProgram::kMaxRowSize / Lanes];
+          auto sum = (program.flags & vPwProgram::FP32_SUM) ? SumRow<float>(input, row) : SumRow<double>(input, row);
+          regs.WriteSlot(op.out_slot, Value::Splat(sum));
+        }
+        break;
+      case V_PW_ROUND_HALF:
+        if constexpr (Mixed) ExecuteUnary<Value>(pc, head, regs, RoundHalfOp{});
+        break;
       case V_PW_LOAD_UNALIGN:
         if constexpr (Lanes == 4) {
           auto op = decode_access();
@@ -3344,9 +3421,13 @@ __device__ __forceinline__ void RunPointwise(const vPwProgram &program) {
   }
 }
 
-template <uint32_t Lanes>
+__global__ void dvm_vm_gpu_packed_row(__grid_constant__ const vPwProgram program) {
+  RunPointwise<PointwiseValues<vPwProgram::kRowLanes>, true, true>(program);
+}
+
+template <uint32_t Lanes, bool Mixed = false>
 __global__ void dvm_vm_gpu_packed_code(__grid_constant__ const vPwProgram program) {
-  RunPointwise<PointwiseValues<Lanes>>(program);
+  RunPointwise<PointwiseValues<Lanes>, Mixed>(program);
 }
 
 template <uint32_t Lanes>
@@ -3452,7 +3533,7 @@ __global__ void dvm_vm_gpu_transposed_binary(vTransposeProgram op) {
   }
   __syncthreads();
   using T = typename Tag::S;
-  struct alignas(sizeof(T) * TransposeLayout::kLanes) Pack { T lane[TransposeLayout::kLanes]; };
+  using Pack = LanePack<T, TransposeLayout::kLanes>;
   auto dense = reinterpret_cast<const T *>(op.dense);
   auto dst = reinterpret_cast<T *>(op.destination);
   constexpr uint32_t packs = TransposeLayout::kColumns / TransposeLayout::kLanes;
@@ -3561,7 +3642,11 @@ int LaunchTranspose(const vTransposeProgram &program, uint32_t block_dim, uint32
 int LaunchPointwise(const vPwProgram &program, uint32_t block_dim, uint32_t threads, void *stream) {
   auto cuda_stream = reinterpret_cast<cudaStream_t>(stream);
   uint32_t lanes = program.lanes;
-  if (program.dtype == vPwProgram::DTYPE_FP32) {
+  if (program.flags & vPwProgram::ROW_SUM) {
+    dvm_vm_gpu_packed_row<<<block_dim, threads, 0, cuda_stream>>>(program);
+  } else if (program.flags & vPwProgram::MIXED_IO) {
+    dvm_vm_gpu_packed_code<vPwProgram::kRowLanes, true><<<block_dim, threads, 0, cuda_stream>>>(program);
+  } else if (program.dtype == vPwProgram::DTYPE_FP32) {
     if (lanes == 4) {
       dvm_vm_gpu_packed_code<4><<<block_dim, threads, 0, cuda_stream>>>(program);
     } else {

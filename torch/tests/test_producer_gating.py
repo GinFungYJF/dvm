@@ -117,12 +117,13 @@ def test_add_inplace_consumes_pending_read_operand(retain_rhs, broadcast):
 @arg_mark(plat_marks=['platform_gpu'], level_mark='level0', card_mark='onecard', essential_mark='essential')
 @pytest.mark.parametrize("retain", [True, False])
 def test_add_inplace_consumes_deferred_cast(retain):
-    source = torch.randn(2048, 1024, device="cuda", dtype=torch.float16)
+    source = torch.empty_strided((2048, 1, 1024), (1024, 7, 1), device="cuda", dtype=torch.float16).normal_()
     target = torch.randn_like(source, dtype=torch.float32)
     expected = target + source.float()
     version = target._version
     with fused():
         wide = source.float()
+        assert wide.stride() == source.stride()
         alias = wide.detach() if retain else None
         result = target.add_(wide)
         del wide
@@ -132,6 +133,28 @@ def test_add_inplace_consumes_deferred_cast(retain):
     torch.testing.assert_close(result, expected, rtol=0, atol=0)
     if retain:
         torch.testing.assert_close(alias, source.float(), rtol=0, atol=0)
+
+
+@arg_mark(plat_marks=['platform_gpu'], level_mark='level0', card_mark='onecard', essential_mark='essential')
+@pytest.mark.parametrize("retain", [False, True])
+def test_round_trip_across_independent_cast(retain):
+    bits = torch.arange(-32768, 32768, device="cuda", dtype=torch.int32).short()
+    source = bits.view(torch.half).repeat(32, 1)
+    other = torch.randn(32, device="cuda", dtype=torch.float32 if retain else torch.half)
+    dtype = torch.half if retain else torch.float32
+    with fused():
+        wide = source.float()
+        alias = wide.detach() if retain else None
+        converted = other.to(dtype)
+        result = wide.half()
+        del wide
+    stats = torch_dvm.stats()
+    assert stats["graph_sizes"] == {2: 1} and stats["stores_skipped"] == int(not retain)
+    assert result.data_ptr() != source.data_ptr()
+    assert torch.equal(result.view(torch.int16), source.float().half().view(torch.int16))
+    torch.testing.assert_close(converted, other.to(dtype), rtol=0, atol=0)
+    if retain:
+        torch.testing.assert_close(alias, source.float(), rtol=0, atol=0, equal_nan=True)
 
 
 @arg_mark(plat_marks=['platform_gpu'], level_mark='level0', card_mark='onecard', essential_mark='essential')

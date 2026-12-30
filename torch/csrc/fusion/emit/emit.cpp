@@ -20,6 +20,7 @@
 #include <ATen/MemoryOverlap.h>
 #include <ATen/WrapDimUtilsMulti.h>
 #include <c10/core/ScalarType.h>
+#include <c10/util/overflows.h>
 #include <torch/version.h>
 
 #include <cmath>
@@ -45,8 +46,7 @@ bool SupportedDtype(at::ScalarType t) {
 
 at::Tensor AllocateLike(at::IntArrayRef shape, at::ScalarType dtype, const at::Tensor &device_from) {
   auto opts = at::TensorOptions().dtype(dtype).device(device_from.device());
-  // Allocation dispatches through aten like any other op. Flushing here would
-  // free the graph nodes the caller is still holding.
+  // Deterministic allocation can dispatch a fill while the graph still holds live nodes.
   GraphManager::NoFlushScope no_flush;
   return GetAdapter().Allocate(shape, opts);
 }
@@ -59,18 +59,17 @@ std::optional<at::DimVector> TryBroadcastShape(const at::Tensor &a, const at::Te
   }
 }
 
-dvm::NDObject *DivideByScalar(dvm::Kernel &kernel, dvm::NDObject *input,
-                              float divisor, at::ScalarType dtype) {
-  // A power of two has an exact reciprocal. Require the divisor and reciprocal
-  // to be normal, and limit the rewrite to FP32 to avoid constant narrowing.
-  if (dtype == at::kFloat && std::isnormal(divisor)) {
-    int exponent;
-    if (std::abs(std::frexp(divisor, &exponent)) == 0.5f) {
-      const float reciprocal = 1.0f / divisor;
-      if (std::isnormal(reciprocal)) {
-        return kernel.Binary<dvm::kMul>(input, reciprocal);
-      }
-    }
+std::optional<float> ExactReciprocal(float divisor) {
+  int exponent;
+  if (!std::isnormal(divisor) || std::abs(std::frexp(divisor, &exponent)) != 0.5f) return std::nullopt;
+  const float reciprocal = 1.0f / divisor;
+  if (!std::isnormal(reciprocal)) return std::nullopt;
+  return reciprocal;
+}
+
+dvm::NDObject *DivideByScalar(dvm::Kernel &kernel, dvm::NDObject *input, float divisor, at::ScalarType dtype) {
+  if (dtype == at::kFloat) {
+    if (auto reciprocal = ExactReciprocal(divisor)) return kernel.Binary<dvm::kMul>(input, *reciprocal);
   }
   return kernel.Binary<dvm::kDiv>(input, divisor);
 }
@@ -198,6 +197,12 @@ dvm::NDObject *ScaledAddSubScalar(dvm::Kernel &kernel, dvm::BinaryType op,
   return kernel.Cast(result, dtype);
 }
 
+dvm::NDObject *DropoutGradient(dvm::Kernel &kernel, dvm::NDObject *grad, dvm::NDObject *mask, float scale) {
+  // Multiplication preserves NaN/Inf behavior even where the mask is false.
+  auto *masked = kernel.Binary<dvm::kMul>(grad, kernel.Cast(mask, dvm::kFloat32));
+  return kernel.Binary<dvm::kMul>(masked, scale);
+}
+
 bool EligibleBool(const at::Tensor &t) {
   return t.defined() && t.is_cuda() && t.is_contiguous() && t.dim() <= 10 &&
          t.scalar_type() == at::kBool && t.numel() != 0;
@@ -241,14 +246,35 @@ bool IsFloatDtype(const at::Tensor &t) {
 
 bool IsIntegerDtype(const at::Tensor &t) { return t.scalar_type() == at::kInt; }
 
+bool DisjointDense(const at::Tensor &a, const at::Tensor &b) {
+  auto x = reinterpret_cast<uintptr_t>(a.data_ptr()), y = reinterpret_cast<uintptr_t>(b.data_ptr());
+  return x <= y ? y - x >= a.nbytes() : x - y >= b.nbytes();
+}
+
+bool CanExpandLastDim(const at::Tensor &base) {
+  return base.scalar_type() == at::kFloat && base.dim() > 0 && base.size(-1) == 1 &&
+         base.numel() != 0 && !base.is_neg() && Eligible(base);
+}
+
+at::Tensor CompactBroadcast(const at::Tensor &input) {
+  if (input.layout() != at::kStrided || input.dim() == 0 || input.dim() > 10 ||
+      input.size(-1) <= 1 || input.stride(-1) != 0) {
+    return {};
+  }
+  // Restore the size-one dimension so the VM can broadcast a contiguous load.
+  at::DimVector shape(input.sizes());
+  shape.back() = 1;
+  GraphManager::NoFlushScope metadata_scope;
+  auto compact = input.as_strided(shape, input.strides(), input.storage_offset());
+  return CanExpandLastDim(compact) ? compact : at::Tensor{};
+}
+
 EmitResult EmitBinary(EmitCtx &ctx, dvm::BinaryType op, const at::Tensor &a,
                       const at::Tensor &b, const at::Scalar &alpha) {
   const auto lhs = a.scalar_type();
   const auto rhs = b.scalar_type();
   const bool promote = lhs != rhs;
-  if (!EligibleBinary(op, a, promote) || !EligibleBinary(op, b, promote)) {
-    return std::nullopt;
-  }
+  if (!EligibleBinary(op, a, promote) || !EligibleBinary(op, b, promote)) return std::nullopt;
   const auto dtype = promote ? c10::promoteTypes(lhs, rhs) : lhs;
   if (promote && !SupportsBinaryPromotion(op, lhs, rhs, dtype)) {
     return std::nullopt;
@@ -345,42 +371,30 @@ EmitResult EmitBinaryScalar(EmitCtx &ctx, dvm::BinaryType op, const at::Tensor &
   return out;
 }
 
-EmitResult EmitExpandedDiv(EmitCtx &ctx, const at::Tensor &input, const at::Scalar &divisor) {
-  if (!input.defined() || !input.is_cuda() || input.scalar_type() != at::kFloat ||
-      input.dim() == 0 || input.dim() > 10 || input.numel() == 0 ||
-      input.size(-1) <= 1 || input.stride(-1) != 0 || divisor.isComplex()) {
-    return std::nullopt;
+EmitResult EmitScalarDiv(EmitCtx &ctx, const at::Tensor &input, const at::Scalar &divisor) {
+  if (divisor.isComplex()) return std::nullopt;
+  const float constant = FloatOperand(divisor);
+  if (input.is_contiguous()) {
+    if (input.scalar_type() != at::kFloat || !ctx.k->HasPendingProducer(input)) return std::nullopt;
+    // Compare in the original type. A large integer can round to a power of two even in double.
+    if (divisor.type() == at::kLong) {
+      if (c10::overflows<int64_t>(constant) || divisor.toLong() != static_cast<int64_t>(constant)) return std::nullopt;
+    } else if (!divisor.isFloatingPoint() || divisor.toDouble() != constant) {
+      return std::nullopt;
+    }
+    auto reciprocal = ExactReciprocal(constant);
+    if (!reciprocal) return std::nullopt;
+    return EmitBinaryScalar(ctx, dvm::kMul, input, *reciprocal);
   }
-  const float constant = static_cast<float>(divisor.to<double>());
   if (!std::isfinite(constant) || constant == 0.0f) {
     return std::nullopt;
   }
 
-  at::DimVector shape(input.sizes());
-  at::DimVector strides(input.strides());
-  shape.back() = 1;
-  strides.back() = 1;
-  int64_t expected_stride = 1;
-  for (int64_t dim = input.dim() - 1; dim >= 0; --dim) {
-    if (shape[dim] != 1 && strides[dim] != expected_stride) {
-      return std::nullopt;
-    }
-    expected_stride *= shape[dim];
-  }
-
-  at::Tensor compact;
-  {
-    // This view only describes the contiguous storage read by the graph.
-    GraphManager::NoFlushScope metadata_scope;
-    compact = input.as_strided(shape, strides, input.storage_offset());
-  }
-  // A zero-stride view can have the same shape/offset as a pending dense value.
-  // Never replace that entry with a compact Load of its uncomputed storage.
-  if (ctx.k->HasStorage(compact) && !ctx.k->IsExactPending(compact)) {
+  auto compact = CompactBroadcast(input);
+  if (!compact.defined() || ctx.k->NeedFlushForInputs({compact})) {
     return std::nullopt;
   }
-  auto *value = ctx.k->Read(compact);
-  auto *result = DivideByScalar(ctx.k->GetKernel(), value, constant, at::kFloat);
+  auto *result = DivideByScalar(ctx.k->GetKernel(), ctx.k->Read(compact), constant, at::kFloat);
   result = ctx.k->Broadcast(result, input.sizes());
   at::Tensor out = AllocateLike(input.sizes(), at::kFloat, input);
   ctx.k->Write(out, result);
@@ -396,13 +410,33 @@ EmitResult EmitDropoutBackward(EmitCtx &ctx, const at::Tensor &grad, const at::T
   }
   auto &kernel = ctx.k->GetKernel();
   auto *g = ctx.k->Read(grad);
-  auto *m = kernel.Cast(ctx.k->Read(mask), dvm::kFloat32);
-  // Multiplication preserves NaN/Inf behavior even where the mask is false.
-  auto *masked = kernel.Binary<dvm::kMul>(g, m);
-  auto *result = kernel.Binary<dvm::kMul>(masked, constant);
+  auto *result = DropoutGradient(kernel, g, ctx.k->Read(mask), constant);
   at::Tensor out = AllocateLike(grad.sizes(), at::kFloat, grad);
   ctx.k->Write(out, result);
   return out;
+}
+
+bool TryEmitSoftmaxBackward(const DeferredCast &cast, Stats &stats) {
+  const auto &grad = cast.input;
+  if (grad.numel() > kMaxFp32Elements) return false;
+  const int64_t dims[] = {grad.numel() / grad.size(-1), grad.size(-1)};
+  const int64_t last = 1;
+  dvm::IntArrayRef shape(dims, 2), axis(&last, 1);
+  dvm::Kernel kernel;
+  kernel.Reset(dvm::kVector, 0);
+  auto *g = kernel.Load(grad.data_ptr(), &shape, ToDvmDtype(grad.scalar_type()));
+  g = kernel.Cast(g, dvm::kFloat32);
+  if (cast.dropout) {
+    auto *mask = kernel.Load(cast.dropout->mask.data_ptr(), &shape, dvm::kBool);
+    auto *scaled = DropoutGradient(kernel, g, mask, static_cast<float>(cast.dropout->scale));
+    g = kernel.Cast(kernel.Cast(scaled, dvm::kFloat16), dvm::kFloat32);
+  }
+  auto *p = kernel.Load(cast.backward->probabilities.data_ptr(), &shape, dvm::kFloat32);
+  auto *product = kernel.Binary<dvm::kMul>(g, p);
+  auto *sum = kernel.Reduce<dvm::kSum>(product, &axis, true);
+  auto *dx = kernel.Fms(p, kernel.Broadcast(sum, &shape), product);
+  kernel.Store(cast.result.data_ptr(), kernel.Cast(dx, dvm::kFloat16));
+  return ExecuteGraph(kernel, cast.stream, cast.OpCount(), stats, dvm::SumOrder::kFp32Tree32);
 }
 
 EmitResult EmitTanhBackward(EmitCtx &ctx, const at::Tensor &grad, const at::Tensor &output) {
@@ -521,7 +555,7 @@ EmitResult EmitMaskedFill(EmitCtx &ctx, const at::Tensor &self, const at::Tensor
   auto *result = condition.inverted ? kernel.Select(condition.value, input, constant) :
                                      kernel.Select(condition.value, constant, input);
   if (inplace) {
-    ctx.k->WriteInplace(self, result);
+    ctx.k->Write(self, result);
     return self;
   }
   at::Tensor out = AllocateLike(*shape, self.scalar_type(), self);
@@ -726,12 +760,10 @@ EmitResult EmitAddInplace(EmitCtx &ctx, at::Tensor &self, const at::Tensor &othe
     if (self.numel() > kMaxFp32Elements ||
         (self.scalar_type() != at::kFloat && self.scalar_type() != at::kHalf) ||
         other.scalar_type() != at::kFloat || other.layout() != at::kStrided || other.is_neg() ||
-        *scale != 1.0 || self.is_alias_of(other) || !other.is_non_overlapping_and_dense()) {
+        *scale != 1.0 || self.is_alias_of(other) || !other.is_non_overlapping_and_dense() ||
+        !DisjointDense(self, other)) {
       return std::nullopt;
     }
-    // Different StorageImpls may still cover the same externally owned memory.
-    auto dst = reinterpret_cast<uintptr_t>(self.data_ptr()), src = reinterpret_cast<uintptr_t>(other.data_ptr());
-    if (dst <= src ? src - dst < self.nbytes() : dst - src < other.nbytes()) return std::nullopt;
   } else if (!EligibleBinary(dvm::kAdd, other) || self.scalar_type() != other.scalar_type() ||
              (self.is_alias_of(other) && at::get_overlap_status(self, other) == at::MemOverlapStatus::Partial)) {
     return std::nullopt;
@@ -741,7 +773,7 @@ EmitResult EmitAddInplace(EmitCtx &ctx, at::Tensor &self, const at::Tensor &othe
   auto rhs = ctx.k->Read(other);
   if (self.scalar_type() != other.scalar_type()) lhs = ctx.k->GetKernel().Cast(lhs, dvm::kFloat32);
   auto result = ScaledAddSub(*ctx.k, dvm::kAdd, lhs, rhs, *scale, ToDvmDtype(self.scalar_type()), self.sizes());
-  ctx.k->WriteInplace(self, result);
+  ctx.k->Write(self, result);
   return self;
 }
 

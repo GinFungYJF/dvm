@@ -1212,6 +1212,8 @@ void DumpPointwiseProgram(std::ostringstream &oss, Code *c) {
     {gpu::vPwAccess::kAccBroadcastY, "broadcast_y"},
     {gpu::vPwAccess::kAccBroadcastM, "broadcast_m"},
     {gpu::vPwAccess::kAccBroadcastAll, "broadcast_all"},
+    {gpu::vPwAccess::kAccDenseHalf, "dense_fp16"},
+    {gpu::vPwAccess::kAccDenseBool, "dense_bool"},
   };
   static std::unordered_map<uint32_t, const char *> pw_op_names = {
     {gpu::V_PW_TANH, "Tanh"},         {gpu::V_PW_ADD, "Add"},
@@ -1228,6 +1230,7 @@ void DumpPointwiseProgram(std::ostringstream &oss, Code *c) {
     {gpu::V_PW_ADDS, "Adds"},         {gpu::V_PW_MULS, "Muls"},
     {gpu::V_PW_DIVS, "Divs"},         {gpu::V_PW_SDIV, "SDiv"},
     {gpu::V_PW_SIGMOID, "Sigmoid"},
+    {gpu::V_PW_SUM, "Sum"},           {gpu::V_PW_ROUND_HALF, "RoundHalf"},
   };
   const auto &program = c->GetPointwise();
   DataType dtype;
@@ -1242,7 +1245,7 @@ void DumpPointwiseProgram(std::ostringstream &oss, Code *c) {
     dtype = kBFloat16;
     dtype_suffix = ".bf16";
   }
-  oss << ".Pointwise" << dtype_suffix << "(ops=" << program.insn_num
+  oss << ".Pointwise" << dtype_suffix << "(ops=" << static_cast<uint32_t>(program.insn_num)
       << ", lanes=" << static_cast<uint32_t>(program.lanes) << ", threads=" << c->threads_ << ") {\n";
   auto *code = const_cast<uint64_t *>(program.code);
   uint64_t pc = 0;
@@ -1278,6 +1281,8 @@ void DumpPointwiseProgram(std::ostringstream &oss, Code *c) {
             << op.slot;
         break;
       }
+      case gpu::V_PW_SUM:
+      case gpu::V_PW_ROUND_HALF:
       case gpu::V_PW_TANH:
       case gpu::V_PW_SIGMOID:
       case gpu::V_PW_SQRT:

@@ -20,6 +20,7 @@
 
 #include <sstream>
 #include <string>
+#include <utility>
 
 #include "dispatch/overrides.h"
 #include "dispatch/registry.h"
@@ -77,7 +78,10 @@ void EnableFromEnv() {
 }
 
 void Disable() {
-  GraphManager::Instance().Flush(FlushReason::kManual);
+  {
+    py::gil_scoped_release release;
+    GraphManager::Instance().Flush(FlushReason::kManual);
+  }
   dvm_torch::UninstallOverrides();
   dvm_torch::Flags f = dvm_torch::GetFlags();
   f.enabled = false;
@@ -86,11 +90,13 @@ void Disable() {
 }
 
 py::dict StatsDict() {
-  auto &gm = GraphManager::Instance();
-  auto lock = gm.Lock();
-  const auto s = gm.GetStats();
-  const auto dispatch = dvm_torch::GetDispatchStats();
-  lock.unlock();
+  // A thread holding the graph lock can reenter Python through ATen.
+  const auto [s, dispatch] = [] {
+    py::gil_scoped_release release;
+    auto &gm = GraphManager::Instance();
+    auto lock = gm.Lock();
+    return std::make_pair(gm.GetStats(), dvm_torch::GetDispatchStats());
+  }();
 
   py::dict d;
   d["emitted"] = s.emitted;
@@ -147,13 +153,13 @@ PYBIND11_MODULE(TORCH_EXTENSION_NAME, m) {
       r = FlushReason::kNonFusibleOp;
     }
     GraphManager::Instance().Flush(r);
-  }, py::arg("reason") = "Manual");
+  }, py::arg("reason") = "Manual", py::call_guard<py::gil_scoped_release>());
   m.def("stats", &StatsDict);
   m.def("reset_stats", []() {
     auto &gm = GraphManager::Instance();
     auto lock = gm.Lock();
     gm.GetStats().Reset();
     dvm_torch::GetDispatchStats() = {};
-  });
-  m.def("flush_if_pending", []() { dvm_torch::dvm_torch_flush_if_pending(); });
+  }, py::call_guard<py::gil_scoped_release>());
+  m.def("flush_if_pending", &dvm_torch::dvm_torch_flush_if_pending, py::call_guard<py::gil_scoped_release>());
 }

@@ -85,6 +85,10 @@ enum DVM_API ReduceType {
   kReduceTypeEnd,
 };
 
+/** kFp32Tree32 sums 32 interleaved subsequences in FP32, then combines
+ *  partials in FP32 at distances 16, 8, 4, 2 and 1. */
+enum class SumOrder { kDefault, kFp32Tree32 };
+
 enum GmmSplitType {
   kSplit_M = 0,
   kSplit_N,
@@ -628,6 +632,9 @@ class DVM_API Kernel {
    * @brief normalize and re-infer compute shapes of each operations. should called before codegen if any input shape changed.
    */
   void Normalize();
+
+  /** Normalize with a required sum order. On failure discard the graph without launching. */
+  bool TryNormalize(SumOrder order);
 
   /**
    * @brief generate code for current compute shapes. MUST called after Normalize.

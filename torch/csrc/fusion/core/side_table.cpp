@@ -16,107 +16,50 @@
 #include "fusion/core/side_table.h"
 
 namespace dvm_torch {
-namespace {
 
-bool Matches(const at::Tensor &t, const TensorEntry &e) {
-  return t.storage_offset() == e.offset && t.scalar_type() == e.dtype && t.sizes() == at::IntArrayRef(e.shape) &&
-         (e.strides ? t.strides() == at::IntArrayRef(e.strides->data, e.strides->size) : t.is_contiguous());
+bool TensorEntry::Matches(const at::Tensor &t) const {
+  return t.storage_offset() == offset && t.scalar_type() == dtype &&
+         t.sizes() == at::IntArrayRef(shape->data, shape->size) &&
+         (strides ? t.strides() == at::IntArrayRef(strides->data, strides->size) : t.is_contiguous());
 }
 
-}  // namespace
+void TensorEntry::Bind(const at::Tensor &t, const dvm::IntArrayRef *sizes, const dvm::IntArrayRef *layout) {
+  offset = t.storage_offset();
+  shape = sizes;
+  strides = layout;
+  dtype = t.scalar_type();
+  addr = t.data_ptr();
+  keep_alive = t.storage();
+}
 
-c10::StorageImpl *SideTable::StorageOf(const at::Tensor &t) {
-  return t.storage().unsafeGetStorageImpl();
+const TensorEntry *SideTable::Find(const at::Tensor &t) const {
+  if (!t.defined() || !t.has_storage()) return nullptr;
+  auto it = map_.find(t.storage().unsafeGetStorageImpl());
+  return it == map_.end() ? nullptr : &it->second;
 }
 
 const TensorEntry *SideTable::FindExact(const at::Tensor &t) const {
-  if (!t.defined() || !t.has_storage()) {
-    return nullptr;
-  }
-  std::shared_lock<std::shared_mutex> lock(mu_);
-  auto it = map_.find(StorageOf(t));
-  if (it == map_.end()) {
-    return nullptr;
-  }
-  const TensorEntry &e = it->second;
-  // Partial overlap (view) can neither reuse the node nor be loaded directly;
-  // the caller has to flush instead.
-  if (!Matches(t, e)) {
-    return nullptr;
-  }
-  return &e;
+  const auto *entry = Find(t);
+  return entry && entry->Matches(t) ? entry : nullptr;
 }
 
-bool SideTable::ContainsStorage(const at::Tensor &t) const {
-  if (!t.defined() || !t.has_storage()) {
-    return false;
-  }
-  std::shared_lock<std::shared_mutex> lock(mu_);
-  return map_.find(StorageOf(t)) != map_.end();
-}
-
-bool SideTable::NeedFlushForInputs(at::TensorList inputs, size_t writable_prefix,
+bool SideTable::NeedFlushForInputs(TensorInputs inputs, size_t writable_prefix,
                                    bool reuse_produced_writes) const {
-  std::shared_lock<std::shared_mutex> lock(mu_);
   for (size_t i = 0; i < inputs.size(); ++i) {
-    const auto &t = inputs[i];
-    if (!t.defined() || !t.has_storage()) {
-      continue;
-    }
-    auto it = map_.find(StorageOf(t));
-    if (it == map_.end()) {
-      continue;
-    }
-    const auto &entry = it->second;
-    if (!Matches(t, entry)) {
-      return true;
-    }
+    const auto &input = *inputs[i];
+    const auto *entry = Find(input);
+    if (!entry) continue;
+    if (!entry->Matches(input)) return true;
     // Replacing a produced value only changes the latest node for this storage.
     // An older memory Load could race with the final store in a split kernel.
     if (i < writable_prefix &&
-        !(reuse_produced_writes && entry.needs_store && !entry.has_memory_load)) {
+        !(reuse_produced_writes && entry->last_store != 0 && !entry->has_memory_load)) {
       return true;
     }
   }
   return false;
 }
 
-TensorEntry *SideTable::Get(const at::Tensor &t) {
-  if (!t.defined() || !t.has_storage()) {
-    return nullptr;
-  }
-  std::shared_lock<std::shared_mutex> lock(mu_);
-  auto it = map_.find(StorageOf(t));
-  return it == map_.end() ? nullptr : &it->second;
-}
-
-TensorEntry *SideTable::GetByStorage(c10::StorageImpl *s) {
-  std::shared_lock<std::shared_mutex> lock(mu_);
-  auto it = map_.find(s);
-  return it == map_.end() ? nullptr : &it->second;
-}
-
-TensorEntry &SideTable::Upsert(const at::Tensor &t) {
-  std::unique_lock<std::shared_mutex> lock(mu_);
-  return map_[StorageOf(t)];
-}
-
-void SideTable::Erase(const at::Tensor &t) {
-  if (!t.defined() || !t.has_storage()) {
-    return;
-  }
-  std::unique_lock<std::shared_mutex> lock(mu_);
-  map_.erase(StorageOf(t));
-}
-
-void SideTable::Clear() {
-  std::unique_lock<std::shared_mutex> lock(mu_);
-  map_.clear();
-}
-
-size_t SideTable::Size() const {
-  std::shared_lock<std::shared_mutex> lock(mu_);
-  return map_.size();
-}
+TensorEntry &SideTable::Upsert(const at::Tensor &t) { return map_[t.storage().unsafeGetStorageImpl()]; }
 
 }  // namespace dvm_torch

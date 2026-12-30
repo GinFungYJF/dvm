@@ -1960,6 +1960,15 @@ size_t Kernel::PreCodeGen() {
 
 void Kernel::Normalize() { kernel_->Normalize(); }
 
+bool Kernel::TryNormalize(SumOrder order) {
+  if (order == SumOrder::kDefault) {
+    Normalize();
+    return true;
+  }
+  if (kernel_->KType() != kVector || (kernel_->Flags() & kSpeculate)) return false;
+  return static_cast<VKernelS *>(kernel_)->TryNormalize(order);
+}
+
 int Kernel::Launch(const RelocEntry *relocs, size_t reloc_size, void *workspace, void *stream) {
   kernel_->UpdatePreWS(workspace);
   kernel_->CodeGenR(relocs, reloc_size, nullptr);

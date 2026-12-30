@@ -21,7 +21,6 @@
 #include <atomic>
 #include <chrono>
 #include <sstream>
-#include <unordered_set>
 #include <utility>
 
 #include "adapter/adapter.h"
@@ -77,34 +76,18 @@ dvm::IntArrayRef *GraphKernel::HoldShape(at::IntArrayRef shape) {
   return &slot.ref;
 }
 
-dvm::NDObject *GraphKernel::LoadStorage(const at::Tensor &t, TensorEntry &e) {
-  has_state_ = true;
-  const auto dtype = ToDvmDtype(t.scalar_type());
-  auto shape_ref = HoldShape(t.sizes());
-  auto strides = t.is_contiguous() ? nullptr : HoldShape(t.strides());
-  e.strides = strides;
-  e.addr = t.data_ptr();
-  e.value = strides ? kernel_.Load(e.addr, shape_ref, strides, dtype) : kernel_.Load(e.addr, shape_ref, dtype);
-  e.has_memory_load = true;
-  e.needs_store = false;
-  e.offset = t.storage_offset();
-  e.shape.assign(t.sizes().begin(), t.sizes().end());
-  e.dtype = t.scalar_type();
-  e.anchor.emplace(t.getIntrusivePtr());
-  e.keep_alive = t.storage();
-  return e.value;
-}
-
 dvm::NDObject *GraphKernel::Read(const at::Tensor &t) {
-  if (const TensorEntry *exact = table_.FindExact(t)) {
-    if (exact->value != nullptr) {
-      return exact->value;
-    }
-  }
-  // Storage is known but this is a view, or the value was already stored back:
-  // reload from global memory so the graph sees what is actually there.
-  TensorEntry &e = table_.Upsert(t);
-  return LoadStorage(t, e);
+  auto &entry = table_.Upsert(t);
+  if (entry.value && entry.Matches(t)) return entry.value;
+
+  auto *shape = HoldShape(t.sizes());
+  auto *strides = t.is_contiguous() ? nullptr : HoldShape(t.strides());
+  entry.Bind(t, shape, strides);
+  const auto dtype = ToDvmDtype(entry.dtype);
+  entry.value = strides ? kernel_.Load(entry.addr, shape, strides, dtype) : kernel_.Load(entry.addr, shape, dtype);
+  entry.has_memory_load = true;
+  entry.last_store = 0;
+  return entry.value;
 }
 
 GraphKernel::BoolPredicate GraphKernel::ResolveBoolPredicate(dvm::NDObject *value) const {
@@ -127,37 +110,18 @@ dvm::NDObject *GraphKernel::Broadcast(dvm::NDObject *input, at::IntArrayRef shap
   return kernel_.Broadcast(input, HoldShape(shape));
 }
 
-void GraphKernel::RecordStore(const at::Tensor &t, dvm::NDObject *value, bool inplace) {
-  has_state_ = true;
-  TensorEntry &e = table_.Upsert(t);
-  e.value = value;
-  e.needs_store = true;
-  // Preserve earlier memory loads even when this storage now has a produced value.
-  e.offset = t.storage_offset();
-  e.shape.assign(t.sizes().begin(), t.sizes().end());
-  e.strides = nullptr;
-  e.dtype = t.scalar_type();
-  e.addr = t.data_ptr();
-  e.anchor.emplace(t.getIntrusivePtr());
-  // Pin the storage: without it the allocator may hand this address to a later
-  // tensor in the same graph, corrupting the load map. TrimPolicy bounds how
-  // many can accumulate before a flush.
-  e.keep_alive = t.storage();
-  pending_stores_.push_back(PendingStore{SideTable::StorageOf(t), value, inplace});
+void GraphKernel::Write(const at::Tensor &t, dvm::NDObject *value) {
+  auto &entry = table_.Upsert(t);
+  // Preserve any earlier memory load when replacing the current value.
+  entry.Bind(t, HoldShape(t.sizes()));
+  entry.value = value;
+  entry.anchor.emplace(t.getIntrusivePtr());
+  pending_stores_.push_back(&entry);
+  entry.last_store = pending_stores_.size();
   pending_stores.store(true, std::memory_order_release);
-  ++emitted_ops_;
-  trim_.OnEmit();
 }
 
-void GraphKernel::Write(const at::Tensor &out, dvm::NDObject *value) {
-  RecordStore(out, value, false);
-}
-
-void GraphKernel::WriteInplace(const at::Tensor &self, dvm::NDObject *value) {
-  RecordStore(self, value, true);
-}
-
-bool GraphKernel::Flush(c10::Stream stream, Stats *stats) {
+bool GraphKernel::Flush(c10::Stream stream, Stats &stats) {
   if (in_flush_) {
     // Re-entrant flush from the allocator: leave the graph alone.
     return false;
@@ -172,52 +136,25 @@ bool GraphKernel::Flush(c10::Stream stream, Stats *stats) {
   c10::OptionalStreamGuard stream_guard;
   if (stream != GetAdapter().CurrentStream()) stream_guard.reset_stream(stream);
   in_flush_ = true;
-  // Release the guard and the workspace however we leave this function: a
-  // DvmException during codegen would otherwise wedge the graph permanently.
-  struct FlushGuard : dvm::WsAllocator {
-    explicit FlushGuard(GraphKernel *graph) : self(graph) {}
-    GraphKernel *self;
-    void *ws{nullptr};
-    void *Alloc(size_t size) override {
-      // kUnifyWS requests one allocation for all split kernels.
-      TORCH_CHECK(ws == nullptr, "torch_dvm: multiple unified workspace allocations");
-      ws = size != 0 ? GetAdapter().WsAlloc(size) : nullptr;
-      return ws;
-    }
-    ~FlushGuard() {
-      self->in_flush_ = false;
-      if (ws != nullptr) {
-        GetAdapter().WsFree(ws);
-      }
-    }
-  } guard{this};
-
+  auto clear = c10::make_scope_exit([this] { in_flush_ = false; });
   const size_t graph_ops = pending_stores_.size();
 
-  // One store per storage. A value whose owner is already gone is a dead store
-  // and need not reach global memory; live aliases still require the last value.
-  std::unordered_set<c10::StorageImpl *> emitted;
+  // Keep the last write to each storage in reverse program order.
   size_t stores_issued = 0;
-  for (auto it = pending_stores_.rbegin(); it != pending_stores_.rend(); ++it) {
-    if (!emitted.insert(it->storage).second) {
-      // An earlier store of the same storage was superseded by this one.
-      continue;
-    }
-    TensorEntry *entry = table_.GetByStorage(it->storage);
-    if (entry == nullptr) {
-      continue;
-    }
+  for (size_t i = graph_ops; i > 0; --i) {
+    const auto *entry = pending_stores_[i - 1];
+    if (entry->last_store != i) continue;
     // Dead-store elimination. The anchor is the TensorImpl that produced the
     // value; when it is gone we still have to write if any other tensor shares
     // the storage -- a live view reads through the same buffer.
     if (entry->anchor.has_value() && entry->anchor->expired() &&
         entry->keep_alive.use_count() <= 1) {
-      ++stats->stores_skipped;
+      ++stats.stores_skipped;
       continue;
     }
     // Two-argument Store is the contiguous form; the three-argument overload
     // takes a *stride*, not a shape, and lands in NDViewStore.
-    dvm::NDObject *st = kernel_.Store(entry->addr, it->value);
+    dvm::NDObject *st = kernel_.Store(entry->addr, entry->value);
     kernel_.SetStoreInplace(st);
     ++stores_issued;
   }
@@ -229,40 +166,55 @@ bool GraphKernel::Flush(c10::Stream stream, Stats *stats) {
     return true;
   }
 
+  const bool executed = ExecuteGraph(kernel_, stream, graph_ops, stats);
+  Reset();
+  return executed;
+}
+
+bool ExecuteGraph(dvm::Kernel &kernel, c10::Stream stream, size_t graph_ops, Stats &stats, dvm::SumOrder order) {
+  struct Workspace : dvm::WsAllocator {
+    void *ws{nullptr};
+    void *Alloc(size_t size) override {
+      TORCH_CHECK(ws == nullptr, "torch_dvm: multiple unified workspace allocations");
+      ws = size != 0 ? GetAdapter().WsAlloc(size) : nullptr;
+      return ws;
+    }
+    ~Workspace() {
+      if (ws) GetAdapter().WsFree(ws);
+    }
+  } workspace;
+
   auto t0 = std::chrono::steady_clock::now();
-  kernel_.Normalize();
-  kernel_.CodeGen(nullptr, 0, &guard);
+  if (!kernel.TryNormalize(order)) return false;
+  kernel.CodeGen(nullptr, 0, &workspace);
   auto t1 = std::chrono::steady_clock::now();
-  int ret = kernel_.Launch(stream.native_handle());
+  int ret = kernel.Launch(stream.native_handle());
   auto t2 = std::chrono::steady_clock::now();
 
-  stats->codegen_us += static_cast<size_t>(
+  stats.codegen_us += static_cast<size_t>(
       std::chrono::duration_cast<std::chrono::microseconds>(t1 - t0).count());
-  stats->launch_us += static_cast<size_t>(
+  stats.launch_us += static_cast<size_t>(
       std::chrono::duration_cast<std::chrono::microseconds>(t2 - t1).count());
-  ++stats->flushes;
-  stats->emitted += emitted_ops_;
-  stats->graph_size_histogram[graph_ops] += 1;
+  ++stats.flushes;
+  stats.emitted += graph_ops;
+  stats.graph_size_histogram[graph_ops] += 1;
   if (ret != 0) {
     GetAdapter().CheckLastError();
+    TORCH_CHECK(false, "torch_dvm: kernel launch failed with code ", ret);
   }
-
-  Reset();
-  return ret == 0;
+  return true;
 }
 
 void GraphKernel::Reset() {
   bool_predicates_.clear();
   pending_stores.store(false, std::memory_order_release);
-  kernel_.Reset(dvm::kEager, dvm::kUnifyWS);
+  kernel_.Clear();
   pending_stores_.clear();
   used_shapes_ = 0;
   table_.Clear();
   has_state_ = false;
   in_flush_ = false;
-  emitted_ops_ = 0;
   reduction_ops_ = 0;
-  trim_.Reset();
 }
 
 GraphManager &GraphManager::Instance() {
@@ -281,7 +233,6 @@ GraphManager::~GraphManager() {
 GraphManager::ScopedLock GraphManager::Lock() { return ScopedLock(mu_); }
 
 GraphKernel *GraphManager::Get(c10::Stream stream) {
-  std::lock_guard<std::recursive_mutex> lock(mu_);
   if (pending_cast_) {
     Flush(FlushReason::kNonFusibleOp);
   }
@@ -299,32 +250,31 @@ GraphKernel *GraphManager::Get(c10::Stream stream) {
   return current_;
 }
 
-void GraphManager::DeferCast(DeferredCast cast) {
+DeferredCast &GraphManager::DeferCast(const at::Tensor &input) {
   if (HasPending()) {
     Flush(FlushReason::kNonFusibleOp);
   }
   owner_ = std::this_thread::get_id();
-  pending_cast_ = std::move(cast);
+  auto &cast = pending_cast_.emplace(input, GetAdapter().CurrentStream());
   pending_stores.store(true, std::memory_order_release);
+  return cast;
 }
 
-DeferredCast *GraphManager::MatchCast(const at::Tensor &t, bool backward) {
-  if (!pending_cast_ || owner_ != std::this_thread::get_id()) return nullptr;
-  auto &cast = *pending_cast_;
-  const auto &value = cast.intermediate;
-  if (cast.result.defined() || cast.probabilities.defined() != backward ||
-      cast.stream != GetAdapter().CurrentStream() || !value.is_alias_of(t) ||
-      value.storage_offset() != t.storage_offset() || value.sizes() != t.sizes()) {
+DeferredCast *GraphManager::PendingCast() {
+  if (!pending_cast_ || owner_ != std::this_thread::get_id() || pending_cast_->result.defined() ||
+      pending_cast_->stream != GetAdapter().CurrentStream()) {
     return nullptr;
   }
-  return &cast;
+  return &*pending_cast_;
 }
 
-GraphKernel *GraphManager::PromoteCast() {
+void GraphManager::PromoteCast(const at::Tensor &wide) {
   // Keep HasPending() true until the replacement graph is materialised.
   auto stream = pending_cast_->stream;
+  auto input = std::move(pending_cast_->input);
   pending_cast_.reset();
-  return Get(stream);
+  auto *graph = Get(stream);
+  graph->Write(wide, graph->GetKernel().Cast(graph->Read(input), dvm::kFloat32));
 }
 
 void GraphManager::Discard() {
@@ -345,20 +295,13 @@ void GraphManager::Flush(FlushReason reason) {
   if (pending_cast_) {
     // Readers on other threads must still take the lock until the copy is submitted.
     auto clear = c10::make_scope_exit([] { pending_stores.store(false, std::memory_order_release); });
-    std::exchange(pending_cast_, std::nullopt)->Run();
+    std::exchange(pending_cast_, std::nullopt)->Run(stats_);
   } else if (current_ != nullptr) {
-    current_->Flush(*current_stream_, &stats_);
+    current_->Flush(*current_stream_, stats_);
   } else {
     return;
   }
   stats_.by_reason[static_cast<size_t>(reason)] += 1;
-}
-
-bool GraphManager::NeedFlushForInputs(at::TensorList inputs, size_t writable_prefix,
-                                      bool reuse_produced_writes) const {
-  std::lock_guard<std::recursive_mutex> lock(mu_);
-  return current_ != nullptr &&
-         current_->NeedFlushForInputs(inputs, writable_prefix, reuse_produced_writes);
 }
 
 std::map<FlushReason, size_t> GraphManager::ReasonTotals() const {
@@ -384,23 +327,6 @@ void GraphManager::SetEnabled(bool on) {
     f.mode = FusionMode::kOff;
   }
   SetFlags(f);
-}
-
-GraphManager::NoFlushScope::NoFlushScope() {
-  GraphManager &gm = GraphManager::Instance();
-  std::lock_guard<std::recursive_mutex> lock(gm.mu_);
-  previous_ = gm.no_flush_depth_ > 0;
-  ++gm.no_flush_depth_;
-}
-
-GraphManager::NoFlushScope::~NoFlushScope() {
-  GraphManager &gm = GraphManager::Instance();
-  std::lock_guard<std::recursive_mutex> lock(gm.mu_);
-  if (!previous_) {
-    gm.no_flush_depth_ = 0;
-  } else {
-    --gm.no_flush_depth_;
-  }
 }
 
 extern "C" __attribute__((visibility("default"))) void dvm_torch_flush_if_pending(void) {

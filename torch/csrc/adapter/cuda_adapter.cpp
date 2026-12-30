@@ -15,7 +15,8 @@
  */
 #include "adapter/adapter.h"
 
-#include <ATen/ops/empty.h>
+#include <ATen/ops/empty_cuda_dispatch.h>
+#include <ATen/ops/empty_strided_cuda_dispatch.h>
 #include <c10/cuda/CUDACachingAllocator.h>
 #include <c10/cuda/CUDAException.h>
 #include <c10/cuda/CUDAStream.h>
@@ -33,11 +34,8 @@ class CudaAdapter final : public DeviceAdapter {
 
   c10::Stream CurrentStream() const override { return c10::cuda::getCurrentCUDAStream(); }
 
-  at::Tensor Allocate(c10::IntArrayRef shape, const at::TensorOptions &opts) override {
-    // A real tensor: metadata and data_ptr are valid, only the contents are
-    // deferred. aten::empty takes no tensor argument, so the coverage guard does
-    // not intercept it and the graph is not flushed by this allocation.
-    return at::empty(shape, opts);
+  at::Tensor Allocate(c10::IntArrayRef shape, const at::TensorOptions &opts, c10::IntArrayRef strides) override {
+    return strides.empty() ? at::cuda::empty(shape, opts) : at::cuda::empty_strided(shape, strides, opts);
   }
 
   Caps Capabilities() const override { return Caps{}; }

@@ -17,6 +17,7 @@
 #ifndef _DVM_TORCH_FUSION_CORE_GRAPH_H_
 #define _DVM_TORCH_FUSION_CORE_GRAPH_H_
 
+#include <ATen/core/DimVector.h>
 #include <ATen/core/Tensor.h>
 #include <c10/core/Stream.h>
 #include <dvm.h>
@@ -37,9 +38,6 @@
 
 namespace dvm_torch {
 
-/** Hard upper bound on ops in one graph, independent of TrimPolicy tuning. */
-constexpr size_t kMaxGraphOps = 4096;
-
 struct Stats {
   size_t emitted{0};
   size_t flushes{0};
@@ -53,6 +51,10 @@ struct Stats {
   void Reset();
   std::string ToString() const;
 };
+
+// The producing stream must be current. A rejected sum order never launches work.
+bool ExecuteGraph(dvm::Kernel &kernel, c10::Stream stream, size_t graph_ops, Stats &stats,
+                  dvm::SumOrder order = dvm::SumOrder::kDefault);
 
 /**
  * @brief One deferred graph: a dvm::Kernel plus the storage-to-node side table.
@@ -92,47 +94,25 @@ class GraphKernel {
   /** Keep broadcast dimensions alive until the deferred kernel is destroyed. */
   dvm::NDObject *Broadcast(dvm::NDObject *input, at::IntArrayRef shape);
 
-  /** Register a freshly produced value; the store is deferred. */
+  /** Record the latest value of a new or in-place output for deferred writeback. */
   void Write(const at::Tensor &out, dvm::NDObject *value);
 
-  /** Register an in-place update of an existing storage. */
-  void WriteInplace(const at::Tensor &self, dvm::NDObject *value);
-
   bool Empty() const { return pending_stores_.empty(); }
-  size_t PendingCount() const { return pending_stores_.size(); }
-  bool HasStorage(const at::Tensor &t) const { return table_.ContainsStorage(t); }
-  bool IsExactPending(const at::Tensor &t) const { return table_.FindExact(t) != nullptr; }
   bool HasPendingProducer(const at::Tensor &t) const {
     const TensorEntry *entry = table_.FindExact(t);
-    return entry != nullptr && entry->needs_store;
+    return entry != nullptr && entry->last_store != 0;
   }
-  bool NeedFlushForInputs(at::TensorList inputs, size_t writable_prefix,
-                          bool reuse_produced_writes) const {
+  bool NeedFlushForInputs(TensorInputs inputs, size_t writable_prefix = 0,
+                          bool reuse_produced_writes = false) const {
     return !Empty() && table_.NeedFlushForInputs(inputs, writable_prefix, reuse_produced_writes);
   }
-  bool ShouldTrim() const {
-    // EagerArea uses a 64-bit dependency mask. Each result can introduce a
-    // store area, and each reduction can introduce one additional area.
-    // Reserve space for the next emitter's reduction and result.
-    return PendingCount() + reduction_ops_ >= 62 || trim_.ShouldTrim();
-  }
+  bool ShouldTrim() const { return TrimPolicy::ShouldTrim(pending_stores_.size(), reduction_ops_); }
 
-  bool Flush(c10::Stream stream, Stats *stats);
+  bool Flush(c10::Stream stream, Stats &stats);
 
   void Reset();
 
-  TrimPolicy &Trim() { return trim_; }
-  const TrimPolicy &Trim() const { return trim_; }
-
  private:
-  struct PendingStore {
-    c10::StorageImpl *storage;
-    dvm::NDObject *value;
-    bool inplace;
-  };
-
-  dvm::NDObject *LoadStorage(const at::Tensor &t, TensorEntry &e);
-  void RecordStore(const at::Tensor &t, dvm::NDObject *value, bool inplace);
   dvm::IntArrayRef *HoldShape(at::IntArrayRef shape);
 
   SideTable table_;
@@ -142,10 +122,8 @@ class GraphKernel {
   // A failed emitter can leave loads or IR without producing a pending store.
   bool has_state_{false};
   bool in_flush_{false};
-  size_t emitted_ops_{0};
   size_t reduction_ops_{0};
-  TrimPolicy trim_;
-  std::vector<PendingStore> pending_stores_;
+  std::vector<TensorEntry *> pending_stores_;
 
   // DVM borrows both pointers until Reset. Appending to a deque keeps them stable.
   struct Shape {
@@ -159,12 +137,33 @@ class GraphKernel {
 
 // Private TensorImpls pin the allocations and geometry without retaining user tensors.
 struct DeferredCast {
-  at::Tensor input, probabilities, intermediate, result;
-  int64_t dim;
+  DeferredCast(const at::Tensor &source, c10::Stream s) : input(source.tensor_data()), stream(s) {}
+
+  at::Tensor input, widened, result;
   c10::Stream stream;
 
+  // Optional producers keep their original outputs for live views and ATen fallback.
+  struct DropoutBackward {
+    at::Tensor mask, output;
+    double scale;
+  };
+  struct SoftmaxBackward {
+    at::Tensor probabilities, output;
+  };
+  std::optional<DropoutBackward> dropout;
+  std::optional<SoftmaxBackward> backward;
+
+  bool IsPlainWiden() const { return !dropout && !backward; }
+  size_t OpCount() const {
+    return dropout.has_value() + widened.defined() + backward.has_value() + result.defined();
+  }
+  const at::Tensor &Intermediate() const {
+    if (backward) return backward->output;
+    if (widened.defined()) return widened;
+    return dropout->output;
+  }
   at::Tensor AllocateResult(const at::Tensor &like, at::ScalarType dtype, std::optional<at::MemoryFormat> format);
-  void Run();
+  void Run(Stats &stats);
 };
 
 /**
@@ -181,17 +180,15 @@ class GraphManager {
   using ScopedLock = std::unique_lock<std::recursive_mutex>;
   ScopedLock Lock();
 
+  // The caller holds Lock() from graph lookup through emission or cast extension.
   GraphKernel *Get(c10::Stream stream);
-  // The caller holds the graph lock while installing or extending a cast.
-  void DeferCast(DeferredCast cast);
-  DeferredCast *MatchCast(const at::Tensor &t, bool backward);
-  GraphKernel *PromoteCast();
+  DeferredCast &DeferCast(const at::Tensor &input);
+  DeferredCast *PendingCast();
+  void PromoteCast(const at::Tensor &wide);
   /** Forget the current graph without launching (used by capture and shutdown). */
   void Discard();
   void Flush(FlushReason reason);
 
-  bool NeedFlushForInputs(at::TensorList inputs, size_t writable_prefix = 0,
-                          bool reuse_produced_writes = false) const;
   // Lock-free check for either a pending VM store or a deferred native operation.
   static bool HasPending();
 
@@ -200,19 +197,16 @@ class GraphManager {
 
   void SetEnabled(bool on);
 
-  /**
-   * @brief Suspend flushing while the graph allocates its own outputs.
-   *
-   * at::empty dispatches through the same guards as real ops. Flushing there
-   * would free nodes the emitter is still holding.
-   */
+  // Used under Lock() when allocation or metadata queries can reenter ATen.
   class NoFlushScope {
    public:
-    NoFlushScope();
-    ~NoFlushScope();
+    NoFlushScope() { ++manager_.no_flush_depth_; }
+    ~NoFlushScope() { --manager_.no_flush_depth_; }
+    NoFlushScope(const NoFlushScope &) = delete;
+    NoFlushScope &operator=(const NoFlushScope &) = delete;
 
    private:
-    bool previous_;
+    GraphManager &manager_{GraphManager::Instance()};
   };
 
  private:

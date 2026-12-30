@@ -111,7 +111,8 @@ def test_mixed_binary_cast_backward():
 
 @arg_mark(plat_marks=['platform_gpu'], level_mark='level0', card_mark='onecard', essential_mark='essential')
 def test_cast_rounding_and_producer_gate():
-    x = torch.tensor([-0., 2.**-25, 2.**-24, 1. + 2.**-11, 1. + 3 * 2.**-11, 65520.], device="cuda")
+    x = torch.tensor([-0., 2.**-25, 2.**-24, 1. + 2.**-11, 1. + 3 * 2.**-11, 65520., -65520., 1.1],
+                     device="cuda")
     check_fusion(lambda: x.half(), graphs={})
 
     def run():

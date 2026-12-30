@@ -1370,6 +1370,7 @@ class ReduceOp : public FlexOp {
   NDObject *Clone(CloneHelper &h) override;
   void Dump(bool verbose, std::ostringstream &oss) override;
   bool KeepDims() const { return keepdims_; }
+  int GetOpType() const { return red_op_; }
   const DimArray &RoundTile() const { return round_tile_; }
   const IntArrayRef *DimRef() const { return dims_ref_; }
 

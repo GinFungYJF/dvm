@@ -53,13 +53,9 @@ enum class FlushReason : uint8_t {
 const char *FlushReasonName(FlushReason reason);
 
 struct TrimPolicy {
-  size_t max_ops = 512;
-  size_t pending_ops = 0;
-  size_t check_interval = 64;
-
-  bool ShouldTrim() const { return pending_ops >= max_ops; }
-  void OnEmit() { ++pending_ops; }
-  void Reset() { pending_ops = 0; }
+  // EagerArea uses a 64-bit dependency mask. Reserve two areas for the next
+  // emitter, which can introduce a reduction and a store.
+  static bool ShouldTrim(size_t stores, size_t reductions) { return stores + reductions >= 64 - 2; }
 };
 
 dvm::DataType ToDvmDtype(at::ScalarType t);

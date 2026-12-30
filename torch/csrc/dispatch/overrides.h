@@ -48,7 +48,6 @@ EmitResult DispatchBinary(const OpKey &key, dvm::BinaryType op, const at::Tensor
                           const at::Tensor &b, const at::Scalar &alpha = 1);
 EmitResult DispatchBinaryScalar(const OpKey &key, dvm::BinaryType op, const at::Tensor &a,
                                 const at::Scalar &b, const at::Scalar &alpha = 1);
-EmitResult DispatchExpandedDiv(const OpKey &key, const at::Tensor &input, const at::Scalar &divisor);
 EmitResult DispatchDropoutBackward(const OpKey &key, const at::Tensor &grad, const at::Tensor &mask,
                                    double scale);
 EmitResult DispatchTanhBackward(const OpKey &key, const at::Tensor &grad, const at::Tensor &output);

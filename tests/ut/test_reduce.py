@@ -14,6 +14,7 @@
 # ============================================================================
 
 import copy
+import os
 import pytest
 import numpy as np
 import dvm
@@ -31,6 +32,23 @@ def test_reduce_x(dim):
     y = t.sum(x, [1], True)
     t.store_expect(y, np.sum(a, axis=(1,), keepdims=True))
     assert (t.run_check())
+
+
+@arg_mark(plat_marks=['platform_gpu'], level_mark='level0', card_mark='onecard', essential_mark='essential')
+@pytest.mark.skipif(dvm.Device.arch() != 'Gpu', reason='checks GPU row reduction code generation')
+@pytest.mark.parametrize("width", [256, 512, 513])
+def test_row_sum_broadcast(width):
+    # A float accumulator would lose the ones following the large value.
+    data = np.ones((9, width), dtype=np.float32)
+    data[:, 0] = 2**30
+    data[:, 64] = -2**30
+    t = Tester()
+    x = t.load(data)
+    total = t.sum(x, [1], True)
+    t.store_expect(t.add(x, total), data + data.sum(1, dtype=np.float64, keepdims=True).astype(np.float32), eps=0)
+    assert t.run_check()
+    enabled = int(os.environ.get('DVM_GPU_POINTWISE', '1')) != 0
+    assert ('Pointwise.fp32(' in t.das()) == (enabled and width != 513)
 
 
 @arg_mark(plat_marks=['platform_ascend910b', 'platform_gpu'],

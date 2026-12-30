@@ -49,6 +49,10 @@ bool IsIntegerDtype(const at::Tensor &t);
 /** True for a 0-dim CPU tensor, which is how Python scalars reach the dispatcher. */
 bool IsWrappedScalar(const at::Tensor &t);
 
+/** Compare byte ranges of dense tensors, including independently wrapped external memory. */
+bool DisjointDense(const at::Tensor &a, const at::Tensor &b);
+bool CanExpandLastDim(const at::Tensor &base);
+at::Tensor CompactBroadcast(const at::Tensor &input);
 EmitResult EmitBinary(EmitCtx &ctx, dvm::BinaryType op, const at::Tensor &a, const at::Tensor &b,
                       const at::Scalar &alpha = 1);
 /** Scalar operand form: `x * 2.0`, `x + 1`, ... */
@@ -56,10 +60,10 @@ EmitResult EmitBinaryScalar(EmitCtx &ctx, dvm::BinaryType op, const at::Tensor &
                             const at::Scalar &b, const at::Scalar &alpha = 1);
 EmitResult EmitBinaryScalarLhs(EmitCtx &ctx, dvm::BinaryType op, const at::Scalar &a,
                                const at::Tensor &b, const at::Scalar &alpha = 1);
-/** FP32 scalar division of a compact input expanded along its last dimension. */
-EmitResult EmitExpandedDiv(EmitCtx &ctx, const at::Tensor &input, const at::Scalar &divisor);
+EmitResult EmitScalarDiv(EmitCtx &ctx, const at::Tensor &input, const at::Scalar &divisor);
 EmitResult EmitDropoutBackward(EmitCtx &ctx, const at::Tensor &grad, const at::Tensor &mask,
                                double scale);
+bool TryEmitSoftmaxBackward(const DeferredCast &cast, Stats &stats);
 EmitResult EmitTanhBackward(EmitCtx &ctx, const at::Tensor &grad, const at::Tensor &output);
 EmitResult EmitEq(EmitCtx &ctx, const at::Tensor &a, const at::Tensor &b);
 EmitResult EmitEqScalar(EmitCtx &ctx, const at::Tensor &a, const at::Scalar &b);

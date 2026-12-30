@@ -16,6 +16,7 @@
 import functools
 import inspect
 from concurrent.futures import ThreadPoolExecutor
+from multiprocessing import get_context
 from threading import Event
 
 import pytest
@@ -58,10 +59,30 @@ def test_graph_uses_producing_device_across_default_streams():
 @arg_mark(plat_marks=['platform_gpu'], level_mark='level0', card_mark='onecard', essential_mark='essential')
 @CUDA
 def test_pending_cast_stays_visible_until_copy_is_submitted():
+    _check_pending_cast(explicit_flush=False)
+
+
+@arg_mark(plat_marks=['platform_gpu'], level_mark='level0', card_mark='onecard', essential_mark='essential')
+@CUDA
+def test_concurrent_flush_releases_gil():
+    # A lock inversion blocks even the Python thread that would report a timeout.
+    worker = get_context("spawn").Process(target=_check_pending_cast, kwargs={"explicit_flush": True})
+    worker.start()
+    worker.join(timeout=60)
+    if worker.is_alive():
+        worker.kill()
+        worker.join()
+        pytest.fail("concurrent flush blocked the Python dispatch callback")
+    assert worker.exitcode == 0
+
+
+def _check_pending_cast(explicit_flush):
     started, finished = Event(), Event()
 
     def read():
         started.set()
+        if explicit_flush:
+            torch_dvm.flush()
         result = wide.clone()
         finished.set()
         return result

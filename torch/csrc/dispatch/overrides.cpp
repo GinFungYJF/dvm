@@ -27,8 +27,11 @@
 #include <ATen/ops/addmm_ops.h>
 #include <ATen/ops/arange.h>
 #include <ATen/ops/as_strided_ops.h>
+#include <ATen/ops/bmm_ops.h>
+#include <ATen/ops/clone_ops.h>
 #include <ATen/ops/convolution_backward_ops.h>
 #include <ATen/ops/convolution_ops.h>
+#include <ATen/ops/copy_ops.h>
 #include <ATen/ops/cudnn_batch_norm_backward_ops.h>
 #include <ATen/ops/cudnn_batch_norm_ops.h>
 #include <ATen/ops/cudnn_convolution_ops.h>
@@ -39,6 +42,8 @@
 #include <ATen/ops/max_pool2d_with_indices_ops.h>
 #include <ATen/ops/mm_ops.h>
 #include <ATen/ops/mul_ops.h>
+#include <ATen/ops/native_dropout_backward.h>
+#include <ATen/ops/native_dropout_ops.h>
 #include <ATen/ops/relu_ops.h>
 #include <ATen/ops/result_type.h>
 #include <ATen/ops/sub_ops.h>
@@ -50,6 +55,7 @@
 #include <c10/core/StreamGuard.h>
 #include <c10/cuda/CUDAFunctions.h>
 
+#include <cmath>
 #include <memory>
 #include <optional>
 #include <string>
@@ -143,7 +149,7 @@ bool FusionActive() {
 }
 
 // Minimum sizes at which the saved memory traffic amortizes dispatch or indexing.
-constexpr int64_t kMinCastAddElements = 1 << 21;
+constexpr int64_t kMinDeferredCastElements = 1 << 21;
 constexpr int64_t kMinTransposedAddElements = 1 << 22;
 constexpr int64_t kMinSoftmaxCastElements = 1 << 22;
 constexpr int64_t kMinNllElements = 1 << 24;
@@ -166,14 +172,14 @@ bool ScalarPromotesResult(dvm::BinaryType op, const at::Tensor &device, const at
  * Shared prologue. Resolve execution and alias boundaries before emission;
  * emitters check tensor eligibility before constructing any graph nodes.
  */
-bool Prepare(const OpKey &key, at::TensorList inputs, GraphKernel **out, size_t writable_prefix = 0,
+bool Prepare(const OpKey &key, TensorInputs inputs, GraphKernel **out, size_t writable_prefix = 0,
              bool reuse_produced_writes = false) {
   if (in_native_kernel || !OpEnabled(key)) {
     return false;
   }
   const auto stream = GetAdapter().CurrentStream();
   for (const auto &input : inputs) {
-    if (input.device() != stream.device()) return false;
+    if ((*input).device() != stream.device()) return false;
   }
   GraphManager &gm = GraphManager::Instance();
   if (GetAdapter().CapturingNow()) {
@@ -183,17 +189,11 @@ bool Prepare(const OpKey &key, at::TensorList inputs, GraphKernel **out, size_t 
     // by the first op that runs outside the capture window.
     return false;
   }
-  // Mismatched views and writes to storage with an earlier memory Load flush.
-  // Exact reads reuse their nodes. Selected writes can replace a fresh result
-  // while earlier consumers keep their immutable value nodes.
-  if (gm.NeedFlushForInputs(inputs, writable_prefix, reuse_produced_writes)) {
-    gm.Flush(FlushReason::kWriteAlias);
-  }
   GraphKernel *k = gm.Get(stream);
-  // Bound graph growth by op count and the runtime's dependency-mask capacity.
-  if (k->PendingCount() >= kMaxGraphOps || k->ShouldTrim()) {
+  if (k->NeedFlushForInputs(inputs, writable_prefix, reuse_produced_writes)) {
+    gm.Flush(FlushReason::kWriteAlias);
+  } else if (k->ShouldTrim()) {
     gm.Flush(FlushReason::kGraphTooLarge);
-    k = gm.Get(stream);
   }
   *out = k;
   return true;
@@ -211,35 +211,50 @@ bool NameMatches(const std::unordered_set<std::string> &set, const std::string &
   return sep != std::string::npos && set.count(qualified.substr(sep + 2)) != 0;
 }
 
-bool CanDeferForAdd(const at::Tensor &input) {
-  return input.numel() >= kMinCastAddElements && input.numel() <= kMaxFp32Elements && GetFlags().guards &&
+bool CanDeferCast(const at::Tensor &input) {
+  return input.numel() >= kMinDeferredCastElements && input.numel() <= kMaxFp32Elements && GetFlags().guards &&
          input.layout() == at::kStrided && Eligible(input) && !input.is_neg() &&
-         OpEnabled(kToCopy) && OpEnabled(kAddInplace) && input.get_device() == c10::cuda::current_device() &&
+         OpEnabled(kToCopy) && input.get_device() == c10::cuda::current_device() &&
          !GetAdapter().CapturingNow();
 }
 
 at::Tensor AllocateCast(const at::Tensor &like, at::ScalarType dtype, std::optional<at::MemoryFormat> format) {
-  // Deterministic empty_like may dispatch a fill while the producer is still being extended.
   GraphManager::NoFlushScope allocating;
   NativeKernelScope native;
-  return at::empty_like(like, like.options().dtype(dtype), format);
+  // Cast admission requires contiguous inputs. Preserve singleton strides unless
+  // the caller explicitly requested a contiguous output.
+  const auto opts = like.options().dtype(dtype);
+  if (format == at::MemoryFormat::Contiguous) return GetAdapter().Allocate(like.sizes(), opts);
+  return GetAdapter().Allocate(like.sizes(), opts, like.strides());
+}
+
+DeferredCast *MatchCast(GraphManager &gm, const at::Tensor &t, bool after_backward = false) {
+  auto *cast = gm.PendingCast();
+  if (!cast || cast->backward.has_value() != after_backward) return nullptr;
+  const auto &value = cast->Intermediate();
+  if (value.scalar_type() != t.scalar_type() || !value.is_alias_of(t) ||
+      value.storage_offset() != t.storage_offset() || value.sizes() != t.sizes()) {
+    return nullptr;
+  }
+  return cast;
+}
+
+DeferredCast &ExtendCast(GraphManager &gm, const at::Tensor &input) {
+  if (auto *cast = MatchCast(gm, input)) return *cast;
+  return gm.DeferCast(input);
 }
 
 void TryPromoteCast(GraphManager &gm, const at::Tensor &self, const at::Tensor &other, const at::Scalar &alpha) {
   if (in_native_kernel || !other.is_cuda()) return;
-  auto *cast = gm.MatchCast(other, false);
-  if (!cast || other.scalar_type() != at::kFloat || other.is_neg() ||
+  auto *cast = MatchCast(gm, other);
+  if (!cast || !cast->IsPlainWiden() || other.scalar_type() != at::kFloat || other.is_neg() ||
       !Eligible(self) || self.scalar_type() != at::kFloat || self.is_neg() || self.device() != other.device() ||
       self.sizes() != other.sizes() || self.is_alias_of(other) || self.is_alias_of(cast->input) ||
-      alpha.isBoolean() || alpha.isComplex() || !alpha.equal(1) || !CanDeferForAdd(cast->input)) {
+      alpha.isBoolean() || alpha.isComplex() || !alpha.equal(1) || !OpEnabled(kAddInplace) ||
+      !CanDeferCast(cast->input)) {
     return;
   }
-  // External storages may share memory even with different StorageImpls.
-  auto dst = reinterpret_cast<uintptr_t>(self.data_ptr()), src = reinterpret_cast<uintptr_t>(cast->input.data_ptr());
-  if (dst <= src ? src - dst < self.nbytes() : dst - src < cast->input.nbytes()) return;
-  auto input = std::move(cast->input);
-  auto *graph = gm.PromoteCast();
-  graph->Write(other, graph->GetKernel().Cast(graph->Read(input), dvm::kFloat32));
+  if (DisjointDense(self, cast->input)) gm.PromoteCast(other);
 }
 
 }  // namespace
@@ -251,28 +266,43 @@ at::Tensor DeferredCast::AllocateResult(const at::Tensor &like, at::ScalarType d
   return output;
 }
 
-void DeferredCast::Run() {
+void DeferredCast::Run(Stats &stats) {
   // The original Autograd kernels have already attached their gradient edges.
   // Filling the newly allocated tensors must preserve those edges and versions.
   at::AutoDispatchBelowADInplaceOrView below_autograd;
   NativeKernelScope native;
   c10::StreamGuard guard{stream};
-  const bool keep_intermediate = intermediate.storage().use_count() > 1;
-  const bool keep_result = result.defined() && result.storage().use_count() > 1;
-  if (probabilities.defined()) {
-    if (keep_intermediate) {
-      at::_softmax_backward_data_out(intermediate, input, probabilities, dim, at::kFloat);
-      if (keep_result) result.copy_(intermediate);
+  auto live = [](const at::Tensor &t) { return t.defined() && t.storage().use_count() > 1; };
+  const bool keep_dropout = dropout && live(dropout->output);
+  const bool keep_wide = live(widened);
+  const bool keep_grad = backward && live(backward->output);
+  const bool keep_result = live(result);
+  if (!keep_dropout && !keep_wide && !keep_grad) {
+    if (!keep_result) return;
+    if (backward && TryEmitSoftmaxBackward(*this, stats)) {
+      ++GetDispatchStats().softmax_casts_backward;
+      return;
+    }
+  }
+
+  if (dropout) at::native_dropout_backward_out(dropout->output, input, dropout->mask, dropout->scale);
+  const auto &source = dropout ? dropout->output : input;
+  if (keep_wide || (widened.defined() && backward && (keep_grad || keep_result))) {
+    widened.copy_(source);
+  }
+  if (backward) {
+    auto &[probabilities, grad_input] = *backward;
+    const auto &grad = widened.defined() ? widened : source;
+    if (keep_grad) {
+      at::_softmax_backward_data_out(grad_input, grad, probabilities, -1, at::kFloat);
+      if (keep_result) result.copy_(grad_input);
     } else if (keep_result) {
-      at::_softmax_backward_data_out(result, input, probabilities, dim, at::kHalf);
+      at::_softmax_backward_data_out(result, grad, probabilities, -1, at::kHalf);
       ++GetDispatchStats().softmax_casts_backward;
     }
-  } else {
-    if (keep_intermediate) intermediate.copy_(input);
-    if (keep_result) {
-      at::_softmax_out(result, keep_intermediate ? intermediate : input, dim, !keep_intermediate);
-      if (!keep_intermediate) ++GetDispatchStats().softmax_casts_forward;
-    }
+  } else if (keep_result) {
+    at::_softmax_out(result, keep_wide ? widened : source, -1, !keep_wide);
+    if (!keep_wide) ++GetDispatchStats().softmax_casts_forward;
   }
 }
 
@@ -313,7 +343,7 @@ EmitResult DispatchBinary(const OpKey &key, dvm::BinaryType op, const at::Tensor
     }
     EmitCtx ctx{k};
     if (op == dvm::kDiv && !a.is_contiguous()) {
-      return EmitExpandedDiv(ctx, a, b.item());
+      return EmitScalarDiv(ctx, a, b.item());
     }
     return EmitBinaryScalar(ctx, op, a, b.item(), alpha);
   }
@@ -324,6 +354,21 @@ EmitResult DispatchBinary(const OpKey &key, dvm::BinaryType op, const at::Tensor
     EmitCtx ctx{k};
     return EmitBinaryScalarLhs(ctx, op, a.item(), b, alpha);
   }
+  const bool lhs_dense = a.is_contiguous();
+  if (op == dvm::kMul && lhs_dense != b.is_contiguous()) {
+    const auto &dense = lhs_dense ? a : b;
+    const auto &view = lhs_dense ? b : a;
+    if (dense.scalar_type() != at::kFloat || dense.sizes() != view.sizes() || !GraphManager::HasPending()) {
+      return std::nullopt;
+    }
+    auto compact = CompactBroadcast(view);
+    if (!compact.defined() || !Prepare(key, {dense, compact}, &k) || !k->HasPendingProducer(dense)) {
+      return std::nullopt;
+    }
+    EmitCtx ctx{k};
+    return EmitBinary(ctx, op, lhs_dense ? a : compact, lhs_dense ? compact : b, alpha);
+  }
+  if (op == dvm::kAdd && !GraphManager::HasPending()) return std::nullopt;
   if (!Prepare(key, {a, b}, &k)) {
     return std::nullopt;
   }
@@ -339,7 +384,8 @@ EmitResult DispatchBinary(const OpKey &key, dvm::BinaryType op, const at::Tensor
 EmitResult DispatchAddInplace(const OpKey &key, at::Tensor &self, const at::Tensor &other,
                               const at::Scalar &alpha) {
   const bool contiguous = other.is_contiguous();
-  if (IsWrappedScalar(other) || (!contiguous && self.numel() < kMinTransposedAddElements)) {
+  if (IsWrappedScalar(other) ||
+      (contiguous ? !GraphManager::HasPending() : self.numel() < kMinTransposedAddElements)) {
     return std::nullopt;
   }
   auto &gm = GraphManager::Instance();
@@ -362,20 +408,12 @@ EmitResult DispatchBinaryScalar(const OpKey &key, dvm::BinaryType op, const at::
     return std::nullopt;
   }
   EmitCtx ctx{k};
+  if (op == dvm::kDiv) return EmitScalarDiv(ctx, a, b);
   return EmitBinaryScalar(ctx, op, a, b, alpha);
 }
 
-EmitResult DispatchExpandedDiv(const OpKey &key, const at::Tensor &input, const at::Scalar &divisor) {
-  GraphManager::ScopedLock guard = GraphManager::Instance().Lock();
-  GraphKernel *k = nullptr;
-  if (!Prepare(key, {input}, &k)) {
-    return std::nullopt;
-  }
-  EmitCtx ctx{k};
-  return EmitExpandedDiv(ctx, input, divisor);
-}
-
 EmitResult DispatchTanhBackward(const OpKey &key, const at::Tensor &grad, const at::Tensor &output) {
+  if (!GraphManager::HasPending()) return std::nullopt;
   GraphManager::ScopedLock guard = GraphManager::Instance().Lock();
   GraphKernel *k = nullptr;
   if (!Prepare(key, {grad, output}, &k) || !k->HasPendingProducer(grad)) {
@@ -387,6 +425,7 @@ EmitResult DispatchTanhBackward(const OpKey &key, const at::Tensor &grad, const 
 
 EmitResult DispatchDropoutBackward(const OpKey &key, const at::Tensor &grad, const at::Tensor &mask,
                                    double scale) {
+  if (!GraphManager::HasPending()) return std::nullopt;
   GraphManager::ScopedLock guard = GraphManager::Instance().Lock();
   GraphKernel *k = nullptr;
   if (!Prepare(key, {grad, mask}, &k) || !k->HasPendingProducer(grad)) {
@@ -434,6 +473,7 @@ EmitResult DispatchMaskedFill(const OpKey &key, const at::Tensor &self, const at
 }
 
 EmitResult DispatchUnary(const OpKey &key, dvm::UnaryType op, const at::Tensor &a) {
+  if (op == dvm::kTanh && !GraphManager::HasPending()) return std::nullopt;
   GraphManager::ScopedLock guard = GraphManager::Instance().Lock();
   GraphKernel *k = nullptr;
   if (!Prepare(key, {a}, &k)) {
@@ -500,6 +540,7 @@ EmitResult DispatchClamp(const OpKey &key, const at::Tensor &a,
 
 EmitResult DispatchReduction(const OpKey &key, const at::Tensor &a, at::OptionalIntArrayRef dims,
                              bool keepdim, std::optional<at::ScalarType> dtype, bool mean) {
+  if (!GraphManager::HasPending()) return std::nullopt;
   GraphManager::ScopedLock guard = GraphManager::Instance().Lock();
   GraphKernel *k = nullptr;
   if (!Prepare(key, {a}, &k)) {
@@ -524,8 +565,7 @@ EmitResult DispatchReduction(const OpKey &key, const at::Tensor &a, at::Optional
 
 namespace {
 
-// These rewrites avoid full-size casts using native ATen kernels. Only
-// _to_copy can also feed a VM graph, e.g. when add_ consumes the cast.
+// Adjacent casts can feed either an ATen kernel or a VM graph.
 namespace native_cast {
 
 bool Enabled(const at::Tensor &input, const OpKey &op) {
@@ -581,6 +621,10 @@ bool IsBFloat16Cast(at::ScalarType src, std::optional<at::ScalarType> dst) {
 at::Tensor WrapToCopy(const at::Tensor &input, std::optional<at::ScalarType> dtype,
                       std::optional<at::Layout> layout, std::optional<at::Device> device,
                       std::optional<bool> pin_memory, bool non_blocking, std::optional<at::MemoryFormat> format) {
+  auto original = [&] {
+    return CallOriginal<at::Tensor>(kToCopy, input, std::move(dtype), std::move(layout), std::move(device),
+                                    std::move(pin_memory), bool{non_blocking}, std::move(format));
+  };
   const auto src = input.scalar_type();
   const bool widen = src == at::kHalf && dtype == at::kFloat;
   const bool narrow = src == at::kFloat && dtype == at::kHalf;
@@ -591,19 +635,28 @@ at::Tensor WrapToCopy(const at::Tensor &input, std::optional<at::ScalarType> dty
     GraphManager &gm = GraphManager::Instance();
     const bool softmax_cast =
       (widen || narrow) && CanFuseSoftmaxCast(input, widen ? kSoftmaxForward : kSoftmaxBackward);
-    if (softmax_cast || (widen && !GraphManager::HasPending() && CanDeferForAdd(input))) {
+    if (softmax_cast || (widen && !GraphManager::HasPending() && CanDeferCast(input))) {
       auto lock = gm.Lock();
       if (widen) {
         auto output = AllocateCast(input, *dtype, format);
-        gm.DeferCast({input.tensor_data(), {}, output.tensor_data(), {}, -1, GetAdapter().CurrentStream()});
+        ExtendCast(gm, input).widened = output.tensor_data();
         return output;
       }
-      if (auto *cast = gm.MatchCast(input, true)) {
+      if (auto *cast = MatchCast(gm, input, true)) {
         return cast->AllocateResult(input, *dtype, format);
       }
     }
     if (GraphManager::HasPending() && Eligible(input) && input.numel() != 0 && !input.is_neg()) {
       auto lock = gm.Lock();
+      if (auto *cast = gm.PendingCast(); cast && cast->IsPlainWiden() &&
+          input.device() == cast->input.device() && !GetAdapter().CapturingNow()) {
+        // An independent conversion only reads its own input. Keep the pending
+        // cast available for its consumer without queuing another deferred op.
+        if (DisjointDense(input, cast->widened)) return original();
+        if (narrow && MatchCast(gm, input) && input.numel() <= kMaxFp32Elements && OpEnabled(kToCopy)) {
+          gm.PromoteCast(input);
+        }
+      }
       GraphKernel *k = nullptr;
       if (Prepare(kToCopy, {input}, &k) && k->HasPendingProducer(input)) {
         auto output = AllocateCast(input, *dtype, format);
@@ -613,8 +666,7 @@ at::Tensor WrapToCopy(const at::Tensor &input, std::optional<at::ScalarType> dty
     }
   }
   FlushForFallback(FlushReason::kNonFusibleOp);
-  return CallOriginal<at::Tensor>(kToCopy, input, std::move(dtype), std::move(layout), std::move(device),
-                                  std::move(pin_memory), bool{non_blocking}, std::move(format));
+  return original();
 }
 
 at::Tensor WrapSoftmax(const at::Tensor &input, int64_t dim, bool half_to_float) {
@@ -622,7 +674,7 @@ at::Tensor WrapSoftmax(const at::Tensor &input, int64_t dim, bool half_to_float)
       CanFuseSoftmaxCast(input, kSoftmaxForward, dim)) {
     GraphManager &gm = GraphManager::Instance();
     auto lock = gm.Lock();
-    if (auto *cast = gm.MatchCast(input, false)) {
+    if (auto *cast = MatchCast(gm, input)) {
       return cast->AllocateResult(input, at::kFloat, at::MemoryFormat::Contiguous);
     }
   }
@@ -638,9 +690,9 @@ at::Tensor WrapSoftmaxBackward(const at::Tensor &grad, const at::Tensor &probabi
       CanFuseSoftmaxCast(grad, kSoftmaxBackward, dim)) {
     GraphManager &gm = GraphManager::Instance();
     auto lock = gm.Lock();
-    auto output = GetAdapter().Allocate(grad.sizes(), grad.options());
-    gm.DeferCast({grad.tensor_data(), probabilities.tensor_data(), output.tensor_data(), {}, dim,
-                  GetAdapter().CurrentStream()});
+    auto output = AllocateCast(grad, at::kFloat, at::MemoryFormat::Contiguous);
+    auto &cast = ExtendCast(gm, grad);
+    cast.backward = DeferredCast::SoftmaxBackward{probabilities.tensor_data(), output.tensor_data()};
     return output;
   }
   FlushForFallback(FlushReason::kNonFusibleOp);
@@ -703,6 +755,14 @@ at::Tensor WrapMulScalar(const at::Tensor &a, const at::Scalar &b) {
   return CallOriginal<at::Tensor>(kKey, a, b);
 }
 
+at::Tensor WrapExpand(const at::Tensor &a, c10::SymIntArrayRef size, bool implicit) {
+  static const OpKey kKey{"aten::expand", ""};
+  if (!OpEnabled(kKey) || !CanExpandLastDim(a)) {
+    FlushForFallback(FlushReason::kNonFusibleOp);
+  }
+  return CallOriginal<at::Tensor>(kKey, a, std::move(size), bool{implicit});
+}
+
 at::Tensor WrapDetach(const at::Tensor &a) {
   static const OpKey kKey{"aten::detach", ""};
   if (!OpEnabled(kKey)) {
@@ -751,9 +811,8 @@ at::Tensor WrapDivTensor(const at::Tensor &a, const at::Tensor &b) {
 
 at::Tensor WrapDivScalar(const at::Tensor &a, const at::Scalar &b) {
   static const OpKey kKey{"aten::div", "Scalar"};
-  // Keep the direct scalar overload's native path except for compact broadcasts.
-  if (!a.is_contiguous()) {
-    if (auto out = DispatchExpandedDiv(kKey, a, b); out.has_value()) {
+  if (GraphManager::HasPending() || !a.is_contiguous()) {
+    if (auto out = DispatchBinaryScalar(kKey, dvm::kDiv, a, b); out.has_value()) {
       return *out;
     }
   }
@@ -772,6 +831,17 @@ at::Tensor WrapTanhBackward(const at::Tensor &grad, const at::Tensor &output) {
 
 at::Tensor WrapDropoutBackward(const at::Tensor &grad, const at::Tensor &mask, double scale) {
   static const OpKey kKey{"aten::native_dropout_backward", ""};
+  if (grad.scalar_type() == at::kHalf && native_cast::CanFuseSoftmaxCast(grad, kSoftmaxBackward) &&
+      OpEnabled(kKey) && mask.scalar_type() == at::kBool && mask.device() == grad.device() &&
+      mask.layout() == at::kStrided && mask.is_contiguous() && grad.sizes() == mask.sizes() &&
+      std::isfinite(static_cast<float>(scale))) {
+    auto &gm = GraphManager::Instance();
+    auto lock = gm.Lock();
+    auto output = AllocateCast(grad, at::kHalf, at::MemoryFormat::Contiguous);
+    auto &cast = gm.DeferCast(grad);
+    cast.dropout = DeferredCast::DropoutBackward{mask.tensor_data(), output.tensor_data(), scale};
+    return output;
+  }
   if (auto out = DispatchDropoutBackward(kKey, grad, mask, scale); out.has_value()) {
     return *out;
   }
@@ -921,6 +991,7 @@ void InstallFusibleWrappers() {
   RegisterWrapper(OpKey{"aten::sub", "Scalar"}, &WrapSubScalar);
   RegisterWrapper(OpKey{"aten::mul", "Tensor"}, &WrapMulTensor);
   RegisterWrapper(OpKey{"aten::mul", "Scalar"}, &WrapMulScalar);
+  RegisterWrapper(OpKey{"aten::expand", ""}, &WrapExpand);
   RegisterWrapper(OpKey{"aten::detach", ""}, &WrapDetach);
   RegisterWrapper(OpKey{"aten::eq", "Tensor"}, &WrapEqTensor);
   RegisterWrapper(OpKey{"aten::eq", "Scalar"}, &WrapEqScalar);
@@ -1050,6 +1121,10 @@ void InstallCoverageGuards() {
   InstallUnboxedGuard<at::_ops::transpose_int>(names);
   InstallUnboxedGuard<at::_ops::_local_scalar_dense>(names);
   InstallUnboxedGuard<at::_ops::empty_like>(names);
+  InstallUnboxedGuard<at::_ops::clone>(names);
+  InstallUnboxedGuard<at::_ops::copy_>(names);
+  InstallUnboxedGuard<at::_ops::native_dropout>(names);
+  InstallUnboxedGuard<at::_ops::bmm>(names);
   InstallUnboxedGuard<at::_ops::addmm>(names);
   InstallUnboxedGuard<at::_ops::mm>(names);
   InstallUnboxedGuard<at::_ops::convolution>(names);

@@ -100,7 +100,7 @@ TORCH_DVM_FUSION="True disable_ops=relu" python example.py
 |---|---|
 | 分派前 flush（命中/未命中注册表都 flush） | Pending 被未覆盖的算子消费 → 静默错数 |
 | 复用图输入前检查存储偏移、形状、数据类型和步长 | 同一存储上的不同视图可能读取不同元素 |
-| `need_flush_for_writable`（查所有操作数，含只读操作数） | `a.add_(b)` 中 `b` 仍 Pending |
+| 原地写入前检查目标张量及所有只读输入 | 原地写入可能覆盖图中仍需读取的值 |
 | host-read 算子强制 flush | `.item()` / `.cpu()` 读到 0 |
 | Python Event / Stream 同步 API 前 flush | 同步点越过尚未提交的 Pending 计算 |
 | capture 期间整体禁用融合 | CUDA Graph replay 重复执行 |
@@ -114,6 +114,14 @@ TORCH_DVM_FUSION="True disable_ops=relu" python example.py
 `add` `sub` `mul` `div` `maximum` `minimum` `pow(Tensor,Scalar)` `neg` `relu`
 `sqrt` `rsqrt` `abs` `exp` `log` `reciprocal` `sigmoid` `tanh` `clamp` `round` `floor`
 `ceil` `trunc` `sum` `mean` `native_dropout_backward` `tanh_backward` `eq` `masked_fill` `masked_fill_` `add_`。
+
+对于 FP32 `mul`，当一个输入是当前图生成的连续张量时，另一个输入可以是连续张量沿末轴扩展得到的同形只读视图。
+如果视图的原张量也由当前图生成，`expand` 可以保留这两个分支，直到 `mul` 将它们合并。
+直接调用 `aten::div.Scalar` 时，若输入是当前图生成的连续 FP32 张量，且除数及其倒数均可精确表示为 FP32 规格化数，则可继续融合。连续张量的独立调用仍由 PyTorch 执行。
+
+对于沿末轴计算的 Softmax，反向传播时可以将可选的 Dropout 梯度计算、FP32 Softmax 梯度计算和最后的 FP16 转换融合。
+这要求后端支持相同的归约顺序，且中间结果都已不再使用。如果其他张量或视图仍需读取中间结果，`torch_dvm` 会通过 PyTorch 计算并保留它。
+成图统计按实际提交给 VM 的 ATen 算子数计算，包含类型转换。回退到 ATen 时不计入 VM 图。
 
 守卫会在调用原生 ATen kernel 前提交待执行的计算。高频算子直接使用 ATen 定义的函数签名，避免参数装箱。
 

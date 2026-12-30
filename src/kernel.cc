@@ -241,10 +241,11 @@ struct AccessPlan {
   vPwAccess::AccType type;
   uint64_t ranges[MAX_RANGE];
 
-  bool Aligned(const NDAccess &access, uint32_t elements) const {
+  bool Aligned(const NDAccess &access, uint32_t elements, bool check_address = false) const {
     if (type == vPwAccess::kAccBroadcastAll) return true;
     if (ranges[0] % elements) return false;
-    return type == vPwAccess::kAccBroadcastX || !(access.flags_ & OBJ_FLAG_EAGER) || access.addr_.data % (elements * ITEM_SIZE[access.type_id_]) == 0;
+    return type == vPwAccess::kAccBroadcastX || (!check_address && !(access.flags_ & OBJ_FLAG_EAGER)) ||
+           access.addr_.data % (elements * ITEM_SIZE[access.type_id_]) == 0;
   }
 };
 
@@ -381,9 +382,28 @@ static bool BuildTransposed(VectorKernel &kernel) {
   return true;
 }
 
+static bool CanSumRows(const ReduceOp &op, const DimArray &domain) {
+  // Each warp loads a whole number of vectors. A block must cover a full row.
+  if (op.type_id_ != kFloat32 || op.GetOpType() != kSum || op.IsDetermSum() || domain.empty() ||
+      domain[0] > vPwProgram::kMaxRowSize || domain[0] % (32 * vPwProgram::kRowLanes)) {
+    return false;
+  }
+  return op.lhs_->nd_.dims() == domain && op.nd_[0] == 1 && op.nd_.dims().prod() * domain[0] == domain.prod();
+}
+
+static bool IsPackedConversion(const NDObject &op) {
+  if (op.obj_id_ == kLoad) return op.type_id_ == kFloat16 || op.type_id_ == kBool;
+  if (op.obj_id_ == kStore) return op.type_id_ == kFloat16;
+  if (op.obj_id_ != kCast) return false;
+  if (op.type_id_ == kFloat32) {
+    return op.lhs_->type_id_ == kFloat16 && (op.lhs_->obj_id_ == kLoad || op.lhs_->obj_id_ == kCast);
+  }
+  return op.type_id_ == kFloat16 && (op.lhs_->type_id_ == kFloat32 || op.lhs_->type_id_ == kBool);
+}
+
 class PointwiseBuilder {
  public:
-  PointwiseBuilder() = default;
+  explicit PointwiseBuilder(bool mixed) : mixed_(mixed) {}
   bool Build(const std::vector<NDObject *> &objects, NDObject *dom, Code &code, uint32_t lane_elems) {
     if (!AssignSlots(objects)) return false;
     code.Alloc(sizeof(vPwProgram));
@@ -398,20 +418,23 @@ class PointwiseBuilder {
         case kBroadcastS:
           pc += EmitBroadcastS(pc, op, static_cast<BroadcastScalarOp *>(op)->GetScalar());
           break;
-        case kLoad: {
-          AccessPlan plan;
-          GetIndex(op->nd_.dims(), domain, plan);
-          pc += EmitAccess(pc, false, static_cast<uint32_t>(op->xbuf_), plan, static_cast<NDAccess *>(op), lane_elems);
-          break;
-        }
+        case kLoad:
         case kStore: {
           AccessPlan plan;
           GetIndex(op->nd_.dims(), domain, plan);
-          pc += EmitAccess(pc, true, Resolve(op->lhs_), plan, static_cast<NDAccess *>(op), lane_elems);
+          const bool store = op->obj_id_ == kStore;
+          uint32_t slot = store ? Resolve(op->lhs_) : static_cast<uint32_t>(op->xbuf_);
+          pc += EmitAccess(pc, store, slot, plan, static_cast<NDAccess *>(op), lane_elems);
           break;
         }
         case kUnary:
           pc += EmitUnary(pc, op, kPwUnaryIds[static_cast<UnaryOp *>(op)->GetOpType()], Resolve(op->lhs_));
+          break;
+        case kReduce:
+          pc += EmitUnary(pc, op, V_PW_SUM, Resolve(op->lhs_));
+          break;
+        case kCast:
+          pc += EmitUnary(pc, op, V_PW_ROUND_HALF, Resolve(op->lhs_));
           break;
         case kBinaryS: {
           auto *bs = static_cast<BinaryScalarOp *>(op);
@@ -454,9 +477,18 @@ class PointwiseBuilder {
     return true;
   }
 
-  static bool NeedSkip(NDObject *op) { return (1ull << op->obj_id_) & (1ull << kLoadDummy | 1ull << kBroadcastTo); }
+  // Widen on load and narrow on store. An internal FP32 -> FP16 -> FP32
+  // conversion still needs one rounding operation in the register program.
+  static bool NeedSkip(NDObject *op) {
+    if (op->obj_id_ == kCast) {
+      return op->type_id_ != kFloat32 || op->lhs_->obj_id_ != kCast || op->lhs_->lhs_->type_id_ != kFloat32;
+    }
+    return op->obj_id_ == kLoadDummy || op->obj_id_ == kBroadcastTo;
+  }
 
  private:
+  bool mixed_;
+
   bool AssignSlots(const std::vector<NDObject *> &objects) {
     std::array<bool, kPointwiseRegs> regs{};
     bool overflow = false;
@@ -492,7 +524,7 @@ class PointwiseBuilder {
   }
 
   NDObject *ResolveObj(NDObject *op) {
-    while (op->obj_id_ == kBroadcastTo) op = op->lhs_;
+    while (op->obj_id_ == kBroadcastTo || (op->obj_id_ == kCast && NeedSkip(op))) op = op->lhs_;
     return op;
   }
 
@@ -507,6 +539,8 @@ class PointwiseBuilder {
     vPwAccess op{};
     op.slot = slot;
     op.acc_type = plan.type;
+    if (mixed_ && access->type_id_ == kFloat16) op.acc_type = vPwAccess::kAccDenseHalf;
+    if (mixed_ && access->type_id_ == kBool) op.acc_type = vPwAccess::kAccDenseBool;
     if (plan.type == vPwAccess::kAccBroadcastX) {
       op.br0 = plan.ranges[0];
     } else if (plan.type == vPwAccess::kAccBroadcastY) {
@@ -574,9 +608,9 @@ class PointwiseBuilder {
 };
 }  // namespace gpu
 
-bool VectorKernel::TryEmitGpuProgram() {
+bool VectorKernel::TryEmitGpuProgram(SumOrder order) {
   using namespace gpu;
-  if (BuildTransposed(*this)) {
+  if (order == SumOrder::kDefault && BuildTransposed(*this)) {
     tile_num_ = code_.block_dim_;
     return true;
   }
@@ -589,13 +623,12 @@ bool VectorKernel::TryEmitGpuProgram() {
     return env == nullptr ? 1 : std::stoull(env);
   }();
   static_assert(kObjectBulk < 64);
-  constexpr uint64_t kPointwiseOpMask = 1ull << kLoad | 1ull << kStore | 1ull << kLoadDummy | 1ull << kBroadcastTo |
-                                        1ull << kBroadcastS | 1ull << kUnary | 1ull << kBinary | 1ull << kBinaryS |
-                                        1ull << kFma | 1ull << kPower;
-  if (setting == kSettingOff || max_type_ != min_type_) {
-    return false;
-  }
-  const DataType dtype = dom_->type_id_;
+  constexpr uint64_t kPointwiseOpMask = 1ull << kLoad | 1ull << kStore | 1ull << kBroadcastS | 1ull << kUnary |
+                                        1ull << kBinary | 1ull << kBinaryS | 1ull << kFma | 1ull << kPower;
+  if (setting == kSettingOff) return false;
+  const bool mixed = max_type_ != min_type_;
+  if (mixed && max_type_ != kFloat32) return false;
+  const DataType dtype = mixed ? kFloat32 : dom_->type_id_;
   uint8_t pw_dtype;
   if (dtype == kFloat32) {
     pw_dtype = vPwProgram::DTYPE_FP32;
@@ -606,10 +639,19 @@ bool VectorKernel::TryEmitGpuProgram() {
   } else {
     return false;
   }
-  size_t skip_num = 0;
+  const auto &dom_nd = dom_->nd_.dims();
+  bool row_sum = false;
+  size_t insn_num = 0;
   for (auto op : objects_) {
-    if ((op->flags_ & OBJ_FLAG_DEAD) || PointwiseBuilder::NeedSkip(op)) {
-      skip_num++;
+    if (op->flags_ & OBJ_FLAG_DEAD) continue;
+    const bool conversion = mixed && IsPackedConversion(*op);
+    if (op->obj_id_ == kCast && !conversion) return false;
+    if (PointwiseBuilder::NeedSkip(op)) continue;
+    if (++insn_num > kPointwiseMaxInsns) return false;
+    if (conversion) continue;
+    if (op->obj_id_ == kReduce) {
+      if (row_sum || !CanSumRows(*static_cast<ReduceOp *>(op), dom_nd)) return false;
+      row_sum = true;
       continue;
     }
     if (op->type_id_ != dtype || ((kPointwiseOpMask >> op->obj_id_) & 1ull) == 0) return false;
@@ -633,10 +675,7 @@ bool VectorKernel::TryEmitGpuProgram() {
         break;
     }
   }
-  if (objects_.size() - skip_num > kPointwiseMaxInsns) {
-    return false;
-  }
-  const auto &dom_nd = dom_->nd_.dims();
+  if (order != SumOrder::kDefault && (!row_sum || order != SumOrder::kFp32Tree32)) return false;
   const auto elements = dom_nd.prod();
   ASSERT(elements <= UINT32_MAX);
   const uint32_t elems_per_lane = dtype == kFloat32 ? 1u : 2u;
@@ -648,7 +687,7 @@ bool VectorKernel::TryEmitGpuProgram() {
   }
   uint32_t mem_ops = 0;
   for (auto op : static_ops_) {
-    if ((op->flags_ & OBJ_FLAG_DEAD) || PointwiseBuilder::NeedSkip(op)) continue;
+    if ((op->flags_ & OBJ_FLAG_DEAD) || op->obj_id_ == kLoadDummy) continue;
     auto acc = static_cast<NDAccess *>(op);
     if ((acc->flags_ & OBJ_FLAG_LOAD_BIND) || acc->stride_ || acc->offset_bytes_) {
       return false;
@@ -658,12 +697,20 @@ bool VectorKernel::TryEmitGpuProgram() {
     if (!GetIndex(acc->nd_.dims(), dom_nd, plan)) {
       return false;
     }
+    if (row_sum || mixed) {
+      if (acc->type_id_ != kFloat32 && plan.type != vPwAccess::kAccDense) return false;
+      if (!plan.Aligned(*acc, vPwProgram::kRowLanes, true)) return false;
+      continue;
+    }
     while (max_lane > kPointwiseDefaultLanes && !plan.Aligned(*acc, max_lane * elems_per_lane)) {
       max_lane /= 2;
     }
   }
   uint32_t lanes, threads;
-  if (setting == kSettingOn) {
+  if (row_sum || mixed) {
+    lanes = vPwProgram::kRowLanes;
+    threads = row_sum ? dom_nd[0] / lanes : gpu::kPointwiseDefaultThreads;
+  } else if (setting == kSettingOn) {
     lanes = gpu::kPointwiseDefaultLanes;
     threads = gpu::kPointwiseDefaultThreads;
   } else if (setting == kSettingAuto) {
@@ -677,11 +724,13 @@ bool VectorKernel::TryEmitGpuProgram() {
     threads = setting >> 8;
   }
   const uint32_t lane_elems = lanes * elems_per_lane;
-  if (!PointwiseBuilder().Build(objects_, dom_, code_, lane_elems)) return false;
+  if (!PointwiseBuilder(mixed).Build(objects_, dom_, code_, lane_elems)) return false;
   code_.target_ = Code::kTargetVec;
   auto &program = code_.GetPointwise();
   program.dtype = pw_dtype;
   program.lanes = lanes;
+  program.flags = (mixed ? vPwProgram::MIXED_IO : 0) | (row_sum ? vPwProgram::ROW_SUM : 0);
+  if (order == SumOrder::kFp32Tree32) program.flags |= vPwProgram::FP32_SUM;
   code_.vm_type_ = Code::kVmPointwise;
   code_.threads_ = threads;
   code_.shared_bytes_ = 0;
@@ -2815,6 +2864,16 @@ VKernelS::~VKernelS() {
   for (auto op : adopt_ops_) {
     delete op;
   }
+}
+
+bool VKernelS::TryNormalize(SumOrder order) {
+  // A constrained sum must not fall through to tiling or split the reduction.
+  if (!tiles_.empty() || !NormBuild() || sch_gen_) return false;
+  PrepareTiling();
+  if (!tile_size_) return false;
+  Analyze();
+  pre_ws_size_ = 0;
+  return TryEmitGpuProgram(order);
 }
 
 uint64_t VKernelS::CodeGen() {
